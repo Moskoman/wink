@@ -1,0 +1,12 @@
+# obs-to-anki local config (contains your OBS WebSocket password)
+obs-to-anki/config.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS cruft
+.DS_Store
+Thumbs.db
