@@ -4,6 +4,12 @@ wink/config.json
 # Wink's rotating log file (created at runtime -- see logging_setup.py)
 wink/wink.log*
 
+# PyInstaller build output/artifacts (see wink/build.py)
+wink/build/
+wink/dist/
+wink/build_assets/
+wink/Wink.spec
+
 # Archived / inactive components (not tracked)
 archive/
 

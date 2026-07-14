@@ -95,6 +95,38 @@ below are things you'll see in that log.
 - **Field-not-found error** — the message tells you the available field names
   on your note type; update `anki_field` (or `anki_poster_field`) in
   `config.json` to match one of them.
+- **Settings dialog won't save / shows "Please check your input"** — Port,
+  Lookback (days), and Max record (sec) must be whole numbers, and the
+  hotkey needs at least one character in the key box. Fix the highlighted
+  value and hit Save again -- nothing is written until it succeeds.
+- **Changed a setting but old behavior persists** — Save reconnects OBS and
+  re-arms the hotkey immediately, so this shouldn't need a restart. If it
+  does, check `wink.log` (tray menu -> Open Console) for "Settings saved
+  from the window -- applying changes." right after clicking Save; if
+  that line is missing, the dialog didn't actually save.
+- **"Last card modified" panel shows "no note found / AnkiConnect
+  unreachable"** — same causes as the "No notes edited" / connection
+  errors above: Anki isn't running, AnkiConnect isn't installed, or nothing
+  matches your `lookback_days` window. Click **Refresh** after fixing
+  whichever applies -- it doesn't require a new capture to update.
+- **`build.py` fails with "ffmpeg not found on PATH"** — this is a
+  build-time requirement even though the resulting `Wink.exe` bundles
+  ffmpeg for its own use at runtime; install ffmpeg and confirm `ffmpeg
+  -version` works in the terminal you're running `build.py` from.
+- **`build.py` fails with "PyInstaller not installed"** — run `pip install
+  -r requirements-dev.txt` first (this is separate from `requirements.txt`
+  on purpose -- most people running Wink from source don't need
+  PyInstaller at all).
+- **Packaged `Wink.exe` can't find `config.json` / starts fresh every time**
+  — the packaged exe stores its config and log under
+  `%APPDATA%\Wink\` instead of next to the exe (see `paths.py`); look
+  there rather than in the `dist/` folder.
+- **Commits feel slow after running `install_hooks.py`** — the post-commit
+  hook rebuilds `Wink.exe` synchronously after every commit, which can take
+  anywhere from several seconds to a minute or so. Delete
+  `.git/hooks/post-commit` to turn it off (you can still build manually
+  with `python build.py` any time), or just wait it out -- it never blocks
+  or fails the commit itself, only the `.exe` refresh.
 - **Window won't come back after minimizing/closing it** — use the tray
   icon's **Open Wink** menu item (or double-click the tray icon). If the
   tray icon itself is also missing, Wink has likely crashed — check the

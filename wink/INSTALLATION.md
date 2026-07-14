@@ -91,33 +91,34 @@ You need:
 
 ### 7. Configure Wink
 
-Run it once — since there's no `config.json` yet, Wink creates one with
-defaults, opens its window showing **"Not connected to OBS"**, and shows a
-grey tray icon:
+Run it once:
 
 ```
 python wink.py
 ```
 
-From the tray menu, click **Open Config Folder**, and edit `config.json`:
+Since there's no `config.json` yet, Wink creates one with defaults, opens
+its window showing **"Not connected to OBS"**, and shows a grey tray icon.
+Click **Settings...** in the window and fill in:
 
-| Key | Meaning | Default |
+| Field | Meaning | Default |
 |---|---|---|
-| `obs_host` / `obs_port` | Where OBS's WebSocket server is listening | `localhost` / `4455` |
-| `obs_password` | From OBS's WebSocket Server Settings | *(required)* |
-| `hotkey` | `{ctrl, alt, shift, key}` — hold this combo to record | Ctrl+Shift+X |
-| `max_record_seconds` | Safety cap in case a release is somehow missed | `60` |
-| `anki_field` | Field to write the clip's bare filename into | `Video` |
-| `anki_poster_field` | Field to write the thumbnail's bare filename into (`""` to disable posters) | `VideoPoster` |
-| `lookback_days` | How far back to search for the "most recent" note | `2` |
-| `anki_connect_url` | AnkiConnect endpoint | `http://127.0.0.1:8765` |
+| Host / Port | Where OBS's WebSocket server is listening | `localhost` / `4455` |
+| Password | From OBS's WebSocket Server Settings (step 2) | *(required)* |
+| Hotkey | Ctrl/Alt/Shift checkboxes + a single key — hold this combo to record | Ctrl+Shift+X |
+| Video field / Poster field | Which Anki fields get the clip/thumbnail filenames | `Video` / `VideoPoster` |
+| Lookback (days) | How far back to search for the "most recent" note | `2` |
+| AnkiConnect URL | AnkiConnect endpoint | `http://127.0.0.1:8765` |
+| Max record (sec) | Safety cap in case a release is somehow missed | `60` |
 
-Both fields are always **replaced**, not appended — a field consumed as a
-single `src="..."` value can only sensibly hold one filename at a time.
+Click **Save** — Wink reconnects to OBS and re-arms the hotkey immediately,
+no restart needed. (Under the hood this is still just `config.json` next to
+the app; the Settings screen is the supported way to edit it now, but
+hand-editing the file still works fine too if you ever need to.)
 
-After saving `config.json`, use the tray menu's **Restart OBS Connection**
-to pick up the change (no need to relaunch Wink for config edits — just for
-code updates).
+Both Anki fields are always **replaced**, not appended — a field consumed
+as a single `src="..."` value can only sensibly hold one filename at a
+time.
 
 ### 8. Run it
 
@@ -125,10 +126,11 @@ code updates).
 python wink.py
 ```
 
-The window shows current status; minimize or close it and Wink keeps
-running from the tray. Hold your hotkey while watching video, release to
-capture and send — the tray icon goes red while recording, amber while
-converting/uploading, then back to teal.
+The window shows current status and the last card modified (Word / Deck /
+Type / ID); minimize or close it and Wink keeps running from the tray.
+Hold your hotkey while watching video, release to capture and send — the
+tray icon goes red while recording, amber while converting/uploading, then
+back to teal, and the "last card" panel refreshes automatically.
 
 Nothing prints to a console by default. If you want to watch it happen live
 (e.g. while setting things up), either run `python wink.py` from a terminal
@@ -136,3 +138,35 @@ Nothing prints to a console by default. If you want to watch it happen live
 (live log)** at any time, which tails `wink.log` in a new window — this
 works even if Wink was launched without a terminal at all (e.g. via a
 shortcut).
+
+### 9. (Optional) Build a standalone Wink.exe
+
+Wink can also run as a single `Wink.exe` with ffmpeg bundled inside it —
+nothing to install on the machine that runs it beyond OBS and Anki
+themselves.
+
+```
+pip install -r requirements-dev.txt
+python build.py
+```
+
+`build.py` looks up your already-installed `ffmpeg` (and `ffprobe`, if
+present) on `PATH` and bundles them into the build, so you need ffmpeg on
+`PATH` at **build** time even though the resulting `.exe` won't need it on
+`PATH` at **run** time. Output lands at `wink/dist/Wink.exe`. The packaged
+exe stores `config.json` and `wink.log` under `%APPDATA%\Wink` instead of
+next to the script (see `paths.py`), since a single-file exe doesn't have
+a stable "next to the script" location to write into.
+
+To have `Wink.exe` rebuild itself automatically after every local commit,
+run once from the repo root (`D:\Repos\Wink`):
+
+```
+python install_hooks.py
+```
+
+This installs `scripts/post-commit` into `.git/hooks/`. From then on, every
+`git commit` triggers `python build.py` right after — the commit itself is
+never blocked or failed by a build problem, it just logs a warning if the
+build didn't succeed. Delete `.git/hooks/post-commit` any time to turn it
+back off.
