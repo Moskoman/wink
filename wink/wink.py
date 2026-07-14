@@ -42,7 +42,7 @@ from window import WinkWindow
 
 # Bump the last number (x.yyy) any time this script changes, so the version
 # shown in the window/tray always tells you exactly what's running.
-__version__ = "0.200"
+__version__ = "0.201"
 
 
 def main():

@@ -111,6 +111,13 @@ class Recorder:
                 return
 
             self.on_state_change("processing")
+
+            # OBS's StopRecord response can arrive slightly before the file
+            # is actually fully flushed to disk -- give it a moment to
+            # settle before handing it to ffmpeg (see wait_for_file_ready's
+            # docstring for the exact symptom this avoids).
+            media.wait_for_file_ready(output_path)
+
             tmp_dir = tempfile.mkdtemp(prefix="wink_")
             try:
                 logger.info("Preparing a copy for Anki (your original recording is left untouched)...")

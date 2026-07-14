@@ -11,6 +11,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import time
 
 logger = logging.getLogger("wink")
 
@@ -21,6 +22,36 @@ def require_ffmpeg():
             "ffmpeg not found on PATH. Install it (https://ffmpeg.org/download.html) "
             "and make sure ffmpeg's folder is added to your system PATH, then restart Wink."
         )
+
+
+def wait_for_file_ready(path, timeout=5.0, poll_interval=0.2, stable_checks=2):
+    """OBS's StopRecord response can return slightly before the recording
+    file is fully flushed/finalized on disk -- ffmpeg then sees a
+    truncated or still-being-written file and fails with something like
+    "EBML header parsing failed" / "Invalid data found when processing
+    input", even though the exact same file is completely valid moments
+    later. We wait here for the file's size to stop changing across a
+    couple of checks (and be non-zero) before handing it to ffmpeg at all,
+    up to a timeout -- if it never stabilizes we just proceed anyway and
+    let ffmpeg's own error surface normally."""
+    last_size = -1
+    stable_count = 0
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = -1
+        if size > 0 and size == last_size:
+            stable_count += 1
+            if stable_count >= stable_checks:
+                return True
+        else:
+            stable_count = 0
+        last_size = size
+        time.sleep(poll_interval)
+    logger.warning("File size for %s did not stabilize within %.1fs -- proceeding anyway.", path, timeout)
+    return False
 
 
 def prepare_for_anki(source_path, tmp_dir):
@@ -46,14 +77,25 @@ def prepare_for_anki(source_path, tmp_dir):
     require_ffmpeg()
     webm_path = os.path.join(tmp_dir, pathlib.Path(source_path).stem + ".webm")
 
-    logger.info("Encoding to WebM (VP9/Opus) for Anki compatibility...")
     encode_cmd = [
         "ffmpeg", "-y", "-i", source_path,
         "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-deadline", "good", "-cpu-used", "4",
         "-c:a", "libopus", "-b:a", "128k",
         webm_path,
     ]
+
+    logger.info("Encoding to WebM (VP9/Opus) for Anki compatibility...")
     result = subprocess.run(encode_cmd, capture_output=True, text=True)
+
+    if result.returncode != 0:
+        # Belt-and-suspenders against the same file-not-flushed-yet race
+        # wait_for_file_ready() targets: if the first attempt fails, give
+        # OBS/Windows a moment longer and try exactly once more before
+        # giving up for real.
+        logger.warning("First encode attempt failed -- retrying once after a short delay: %s", result.stderr[-300:])
+        time.sleep(1.0)
+        result = subprocess.run(encode_cmd, capture_output=True, text=True)
+
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg conversion failed:\n{result.stderr[-1000:]}")
 

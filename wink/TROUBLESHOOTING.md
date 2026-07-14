@@ -42,6 +42,16 @@ below are things you'll see in that log.
   and check both are listed (see INSTALLATION.md step 5). Standard ffmpeg
   downloads include both, so this is rare unless you're on a minimal/custom
   build.
+- **"ffmpeg conversion failed" with `EBML header parsing failed` / `Invalid
+  data found when processing input`, and the clip never reaches Anki** --
+  this is a race condition, not a corrupt recording: OBS's stop-recording
+  response can arrive a moment before the `.mkv` file is actually fully
+  flushed to disk, so ffmpeg opens it too early and sees a truncated/empty
+  file. Fixed as of v0.201 (Wink now waits for the file's size to stabilize
+  before touching it, and retries the encode once if it still fails). If
+  you're on v0.201+ and still see this, check `wink.log` for "did not
+  stabilize within" -- that means the wait itself timed out (very slow
+  disk?) and the fix's timeout may need to be increased; please report it.
 - **Poster shows, clicking it loads a player, but nothing actually plays /
   stuck at "0:00" with no duration shown, even though the file plays fine in
   VLC** — this was the original motivation for switching Wink's output to
