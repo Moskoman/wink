@@ -3,25 +3,40 @@
 See [README.md](README.md) for what Wink does, and
 [INSTALLATION.md](INSTALLATION.md) for setup steps.
 
-- **"Could not connect to OBS"** — make sure OBS is open, the WebSocket
-  server toggle is on (INSTALLATION.md step 2), and `obs_password` in
-  `config.json` matches exactly.
+Wink logs everything to `wink.log` next to `config.json` (rotated at ~1MB,
+3 backups kept) rather than a console, since it runs windowed/tray by
+default. Use the tray menu's **Open Console (live log)** to tail it live,
+or **Open Config Folder** to browse to it directly. Most of the messages
+below are things you'll see in that log.
+
+- **No window/tray icon appears at all when launching `wink.py`** — check
+  the terminal you launched it from for a Python traceback (a genuine crash
+  before logging is set up won't make it into `wink.log`). The most likely
+  cause is a missing dependency — re-run `pip install -r requirements.txt`
+  — or, on Windows, a missing Tkinter (`No module named 'tkinter'`; see
+  INSTALLATION.md step 5).
+- **Tray icon is grey / window says "Not connected to OBS"** — make sure
+  OBS is open, the WebSocket server toggle is on (INSTALLATION.md step 2),
+  and `obs_password` in `config.json` matches exactly, then use **Restart
+  OBS Connection** from the tray menu. Wink no longer refuses to start over
+  this — it just sits in a disconnected state until you fix it.
 - **Hotkey doesn't do anything** — the `keyboard` library uses low-level
   Windows keyboard hooks; if it's unresponsive, try running your terminal
   **as Administrator**. Also double check nothing else on your system already
-  claims Ctrl+Shift+X — change the `hotkey` in `config.json` if so.
+  claims Ctrl+Shift+X — change the `hotkey` in `config.json` if so, then
+  **Restart OBS Connection** (or just relaunch Wink) to pick it up.
 - **OBS records a black clip** — hardware acceleration is still on in Chrome
   (INSTALLATION.md step 1), or your capture source isn't actually showing the
   video (check OBS's preview directly).
 - **"Incorrect padding" or similar from AnkiConnect** — shouldn't happen here
-  since this script sends the final file by local path, not by re-encoding it
-  as base64 — if you do see an encoding-related AnkiConnect error, please
+  since Wink sends the final file by local path, not by re-encoding it as
+  base64 — if you do see an encoding-related AnkiConnect error, please
   report the exact message.
 - **"ffmpeg not found on PATH"** — install ffmpeg and confirm `ffmpeg
   -version` works in a fresh terminal; on Windows you likely need to add its
   `bin` folder to your PATH environment variable and restart your terminal
-  (and this script) afterward.
-- **"ffmpeg conversion failed"** — the script prints ffmpeg's own error
+  (and Wink) afterward.
+- **"ffmpeg conversion failed"** — the log includes ffmpeg's own error
   output after this message. The most common cause is an ffmpeg build
   missing `libvpx-vp9` or `libopus` encoder support — run `ffmpeg -encoders`
   and check both are listed (see INSTALLATION.md step 5). Standard ffmpeg
@@ -40,23 +55,22 @@ See [README.md](README.md) for what Wink does, and
   those keep working while video playback silently fails. VP9 and Opus are
   royalty-free and bundled in every Chromium/QtWebEngine build without
   exception, which removes this failure mode entirely. If you're still
-  seeing this symptom on a clip captured with the current version (check the
-  console output for "Encoding to WebM (VP9/Opus)" to confirm which pipeline
-  ran), please report it — at that point the cause is something else.
-  Clips captured with an older version may need to be re-captured;
-  re-running an old clip through Anki's media folder won't retroactively
-  convert it.
-- **No thumbnail/poster shows up** — either the console printed "Could not
-  extract a thumbnail" (an `ffmpeg` issue reading the file — very short
-  clips fall back to the first frame automatically, so this usually means
-  ffmpeg hit something else), or it printed a "has no field called
-  ...VideoPoster" message, meaning that field doesn't exist yet on your note
-  type — see INSTALLATION.md step 6. In both cases the video itself still
-  gets attached, just without a poster, and your template's
-  `{{^VideoPoster}}` fallback will render a plain full-size player.
-- **Thumbnail shows up but without the play-button icon** — the console
-  will print "Pillow not installed" if that's the cause; run `pip install
-  -r requirements.txt` again to pick it up. The thumbnail and video still
+  seeing this symptom on a clip captured with the current version (check
+  `wink.log` for "Encoding to WebM (VP9/Opus)" to confirm which pipeline
+  ran), please report it — at that point the cause is something else. Clips
+  captured with an older version may need to be re-captured; re-running an
+  old clip through Anki's media folder won't retroactively convert it.
+- **No thumbnail/poster shows up** — the log either shows "Could not extract
+  a thumbnail" (an `ffmpeg` issue reading the file — very short clips fall
+  back to the first frame automatically, so this usually means ffmpeg hit
+  something else), or "has no field called ...VideoPoster", meaning that
+  field doesn't exist yet on your note type — see INSTALLATION.md step 6.
+  In both cases the video itself still gets attached, just without a
+  poster, and your template's `{{^VideoPoster}}` fallback will render a
+  plain full-size player.
+- **Thumbnail shows up but without the play-button icon** — the log will
+  show "Pillow not installed" if that's the cause; run `pip install -r
+  requirements.txt` again to pick it up. The thumbnail and video still
   attach fine either way, just without the icon overlay.
 - **Video shows up but won't play / stuck at "0:00" with no poster** — this
   almost always means the field's `src` is empty because the card template
@@ -71,3 +85,8 @@ See [README.md](README.md) for what Wink does, and
 - **Field-not-found error** — the message tells you the available field names
   on your note type; update `anki_field` (or `anki_poster_field`) in
   `config.json` to match one of them.
+- **Window won't come back after minimizing/closing it** — use the tray
+  icon's **Open Wink** menu item (or double-click the tray icon). If the
+  tray icon itself is also missing, Wink has likely crashed — check the
+  terminal you launched it from, or `wink.log`'s last lines, for a
+  traceback.

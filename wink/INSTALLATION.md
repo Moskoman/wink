@@ -40,6 +40,11 @@ run `ffmpeg -encoders | findstr vpx` and `ffmpeg -encoders | findstr opus`
 (or `grep` instead of `findstr` on macOS/Linux) to confirm both are listed.
 Standard ffmpeg downloads from ffmpeg.org include both already.
 
+Tkinter (Wink's window) ships with the standard python.org Windows
+installer by default, so there's usually nothing extra to install there —
+if `python wink.py` errors with `No module named 'tkinter'`, re-run the
+Python installer and make sure "tcl/tk and IDLE" is checked.
+
 ### 6. Set up your note type's fields and card template
 
 Wink only ever writes plain filenames into two fields — your card's
@@ -84,15 +89,17 @@ You need:
    different thumbnail size — that's the only place it's configured, since
    the field itself just holds a filename.
 
-### 7. Configure the script
+### 7. Configure Wink
 
-Run the script once — it will create `config.json` next to it and exit:
+Run it once — since there's no `config.json` yet, Wink creates one with
+defaults, opens its window showing **"Not connected to OBS"**, and shows a
+grey tray icon:
 
 ```
 python wink.py
 ```
 
-Edit `config.json`:
+From the tray menu, click **Open Config Folder**, and edit `config.json`:
 
 | Key | Meaning | Default |
 |---|---|---|
@@ -108,17 +115,24 @@ Edit `config.json`:
 Both fields are always **replaced**, not appended — a field consumed as a
 single `src="..."` value can only sensibly hold one filename at a time.
 
+After saving `config.json`, use the tray menu's **Restart OBS Connection**
+to pick up the change (no need to relaunch Wink for config edits — just for
+code updates).
+
 ### 8. Run it
 
 ```
 python wink.py
 ```
 
-Leave this running in a terminal. Hold your hotkey while watching video,
-release to capture and send. Console output shows each step (recording
-started/stopped, Anki upload result, or any errors).
+The window shows current status; minimize or close it and Wink keeps
+running from the tray. Hold your hotkey while watching video, release to
+capture and send — the tray icon goes red while recording, amber while
+converting/uploading, then back to teal.
 
-The very first line printed (`Wink vX.YYY`) is this script's version —
-handy to have on hand if you ever report an issue, since the terminal needs
-to be restarted after any script update for the new code to actually take
-effect.
+Nothing prints to a console by default. If you want to watch it happen live
+(e.g. while setting things up), either run `python wink.py` from a terminal
+(output mirrors there automatically) or use the tray menu's **Open Console
+(live log)** at any time, which tails `wink.log` in a new window — this
+works even if Wink was launched without a terminal at all (e.g. via a
+shortcut).
