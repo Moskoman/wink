@@ -1,0 +1,18 @@
+#!/bin/sh
+# Auto-builds Wink.exe after every local commit.
+# Installed via install_hooks.py -- .git/hooks isn't tracked by git itself,
+# so cloning this repo elsewhere won't pick this up automatically; that's
+# intentional (see install_hooks.py's docstring).
+
+ROOT="$(git rev-parse --show-toplevel)"
+echo "[wink] post-commit: building Wink.exe (this may take a minute)..."
+
+( cd "$ROOT/wink" && python build.py )
+STATUS=$?
+
+if [ $STATUS -ne 0 ]; then
+    echo "[wink] post-commit: build failed (exit $STATUS) -- your commit is still fine, just dist/Wink.exe wasn't refreshed."
+fi
+
+# Never fail the commit itself over a build problem -- it already happened.
+exit 0

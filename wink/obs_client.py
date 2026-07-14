@@ -9,7 +9,9 @@ window and tray icon) even if OBS isn't reachable yet, rather than exiting.
 
 on_state_change(state) is called with one of "disconnected", "idle",
 "recording", "processing" -- the window and tray icon both subscribe to
-this to reflect live status without polling.
+this to reflect live status without polling. on_card_sent() is called
+(with no arguments) right after a clip is successfully attached to a
+note, so the window can refresh its "last card" panel.
 """
 
 import logging
@@ -27,7 +29,7 @@ logger = logging.getLogger("wink")
 
 
 class Recorder:
-    def __init__(self, cfg, on_state_change=None):
+    def __init__(self, cfg, on_state_change=None, on_card_sent=None):
         self.cfg = cfg
         self.client = None
         self.is_recording = False
@@ -35,10 +37,13 @@ class Recorder:
         self.safety_timer = None
         self.lock = threading.Lock()
         self.on_state_change = on_state_change or (lambda state: None)
+        self.on_card_sent = on_card_sent or (lambda: None)
         self.connect()
 
     def connect(self):
-        """(Re)connects to OBS. Safe to call again after a failed attempt."""
+        """(Re)connects to OBS. Safe to call again after a failed attempt
+        -- also used after settings are edited, to pick up a changed
+        host/port/password without restarting Wink."""
         cfg = self.cfg
         try:
             self.client = obs.ReqClient(
@@ -130,6 +135,7 @@ class Recorder:
                 thumb_path = media.extract_thumbnail(output_path, tmp_dir)
 
                 anki_client.send_clip_to_anki(self.cfg, send_path, thumb_path)
+                self.on_card_sent()
             except Exception as e:
                 logger.error("Failed to prepare/send clip to Anki: %s", e)
                 logger.error("(temp files, if any, left at %s in case you want to inspect them)", tmp_dir)

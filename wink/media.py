@@ -13,11 +13,27 @@ import shutil
 import subprocess
 import time
 
+from paths import get_bundled_dir
+
 logger = logging.getLogger("wink")
 
 
+def get_ffmpeg_exe():
+    """Path to invoke for ffmpeg. Prefers a copy bundled next to a frozen
+    PyInstaller build (see build.py / paths.get_bundled_dir()), falling
+    back to whatever's on PATH -- the same lookup dev mode has always
+    used."""
+    bundled = get_bundled_dir()
+    if bundled is not None:
+        candidate = bundled / "ffmpeg" / "ffmpeg.exe"
+        if candidate.exists():
+            return str(candidate)
+    return "ffmpeg"
+
+
 def require_ffmpeg():
-    if shutil.which("ffmpeg") is None:
+    exe = get_ffmpeg_exe()
+    if exe == "ffmpeg" and shutil.which("ffmpeg") is None:
         raise RuntimeError(
             "ffmpeg not found on PATH. Install it (https://ffmpeg.org/download.html) "
             "and make sure ffmpeg's folder is added to your system PATH, then restart Wink."
@@ -75,10 +91,11 @@ def prepare_for_anki(source_path, tmp_dir):
     short clips and reliability matters more than shaving a couple of
     seconds off."""
     require_ffmpeg()
+    ffmpeg_exe = get_ffmpeg_exe()
     webm_path = os.path.join(tmp_dir, pathlib.Path(source_path).stem + ".webm")
 
     encode_cmd = [
-        "ffmpeg", "-y", "-i", source_path,
+        ffmpeg_exe, "-y", "-i", source_path,
         "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-deadline", "good", "-cpu-used", "4",
         "-c:a", "libopus", "-b:a", "128k",
         webm_path,
@@ -153,21 +170,22 @@ def extract_thumbnail(source_path, tmp_dir):
     ffmpeg isn't available or extraction fails either way -- a missing poster
     shouldn't block the rest of the capture from reaching Anki. When
     successful, also overlays a play-button icon onto the frame."""
-    if shutil.which("ffmpeg") is None:
+    ffmpeg_exe = get_ffmpeg_exe()
+    if ffmpeg_exe == "ffmpeg" and shutil.which("ffmpeg") is None:
         logger.warning("ffmpeg not found on PATH -- skipping thumbnail (video will still be sent).")
         return None
 
     thumb_path = os.path.join(tmp_dir, "thumb.jpg")
 
     primary_cmd = [
-        "ffmpeg", "-y", "-i", source_path,
+        ffmpeg_exe, "-y", "-i", source_path,
         "-vf", "select=eq(n\\,9)", "-vframes", "1", "-q:v", "3",
         thumb_path,
     ]
     result = subprocess.run(primary_cmd, capture_output=True, text=True)
 
     if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
-        fallback_cmd = ["ffmpeg", "-y", "-i", source_path, "-vframes", "1", "-q:v", "3", thumb_path]
+        fallback_cmd = [ffmpeg_exe, "-y", "-i", source_path, "-vframes", "1", "-q:v", "3", thumb_path]
         result = subprocess.run(fallback_cmd, capture_output=True, text=True)
         if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
             logger.warning("Could not extract a thumbnail, continuing without a poster: %s", result.stderr[-300:])

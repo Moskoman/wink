@@ -11,10 +11,11 @@ while developing), output is mirrored there too automatically.
 
 import logging
 import logging.handlers
-import pathlib
 import sys
 
-LOG_PATH = pathlib.Path(__file__).with_name("wink.log")
+from paths import get_app_dir
+
+LOG_PATH = get_app_dir() / "wink.log"
 
 
 def configure_logging():
