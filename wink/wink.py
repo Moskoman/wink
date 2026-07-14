@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """
-obs_to_anki.py
+wink.py
 
-Push-to-talk video capture via OBS -> Anki.
+Wink -- push-to-talk video capture via OBS -> Anki.
 
 Hold a global hotkey to start an OBS recording, release to stop it, then the
 resulting clip is pushed into Anki (via AnkiConnect) as a [sound:...] tag on
-the most recently modified note -- the same UX as the "Video to Anki Clipper"
-browser extension, but driven by OBS's window/screen capture instead of the
-browser's captureStream() API.
+the most recently modified note.
 
 Why this exists: some sites (DRM-protected streams like Crunchyroll) block
 in-browser frame capture at the GPU level. OBS's window/screen capture can
@@ -39,7 +37,7 @@ import obsws_python as obs
 
 # Bump the last number (x.yyy) any time this script changes, so the version
 # printed at startup always tells you exactly what's running.
-__version__ = "0.027"
+__version__ = "0.200"
 
 CONFIG_PATH = pathlib.Path(__file__).with_name("config.json")
 
@@ -110,11 +108,10 @@ def prepare_for_anki(source_path, tmp_dir):
     which is why those keep working fine on the same card.
 
     VP9 + Opus are royalty-free and guaranteed to be bundled in every
-    Chromium/QtWebEngine build without exception -- it's also exactly what
-    the companion browser extension already uses for its own captures. We
-    always re-encode (rather than trying a fast copy-through path first)
-    since these are short clips and reliability matters more than shaving a
-    couple of seconds off."""
+    Chromium/QtWebEngine build without exception. We always re-encode
+    (rather than trying a fast copy-through path first) since these are
+    short clips and reliability matters more than shaving a couple of
+    seconds off."""
     require_ffmpeg()
     webm_path = os.path.join(tmp_dir, pathlib.Path(source_path).stem + ".webm")
 
@@ -213,7 +210,7 @@ def send_clip_to_anki(cfg, file_path, thumb_path=None):
     poster_field_name = (cfg.get("anki_poster_field") or "").strip()
 
     ts = int(time.time() * 1000)
-    filename = f"obs-to-anki-{ts}{pathlib.Path(file_path).suffix}"
+    filename = f"wink-{ts}{pathlib.Path(file_path).suffix}"
 
     print(f"  Storing media file in Anki: {filename}")
     # storeMediaFile accepts a local `path` directly (no base64 needed) since
@@ -238,7 +235,7 @@ def send_clip_to_anki(cfg, file_path, thumb_path=None):
 
     if thumb_path and os.path.exists(thumb_path) and poster_field_name:
         if poster_field_name in note["fields"]:
-            poster_filename = f"obs-to-anki-{ts}.jpg"
+            poster_filename = f"wink-{ts}.jpg"
             print(f"  Storing thumbnail in Anki: {poster_filename}")
             anki_connect(url, "storeMediaFile", filename=poster_filename, path=str(pathlib.Path(thumb_path).resolve()))
             fields_to_update[poster_field_name] = poster_filename
@@ -312,7 +309,7 @@ class Recorder:
                 print("  Could not find the recorded file on disk -- check OBS's recording path/permissions.")
                 return
 
-            tmp_dir = tempfile.mkdtemp(prefix="obs_to_anki_")
+            tmp_dir = tempfile.mkdtemp(prefix="wink_")
             try:
                 print("  Preparing a copy for Anki (your original recording is left untouched)...")
                 send_path = prepare_for_anki(output_path, tmp_dir)
@@ -346,7 +343,7 @@ def main():
         )
     )
 
-    print(f"Video to Anki (OBS mode) v{__version__}")
+    print(f"Wink v{__version__}")
     print(f"Hotkey: hold {combo_label} to record, release to stop and send to Anki.")
     print("Press Ctrl+C in this window to quit.\n")
 

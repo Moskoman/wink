@@ -1,5 +1,8 @@
-# obs-to-anki local config (contains your OBS WebSocket password)
-obs-to-anki/config.json
+# Wink local config (contains your OBS WebSocket password)
+wink/config.json
+
+# Archived / inactive components (not tracked)
+archive/
 
 # Python
 __pycache__/

@@ -1,6 +1,6 @@
 # Installation
 
-See [README.md](README.md) for what this tool does and why it exists.
+See [README.md](README.md) for what Wink does and why it exists.
 
 ### 1. Turn off hardware acceleration in Chrome (for DRM sites)
 
@@ -17,9 +17,9 @@ the **port** (default `4455`) and **password**.
 ### 3. Leave OBS's recording format as-is
 
 No change needed here — record in whatever format you already use (MKV is
-fine, including if other tooling depends on it). This script makes a
-throwaway WebM (VP9/Opus) copy for Anki via `ffmpeg` and never modifies or
-moves your original recording.
+fine, including if other tooling depends on it). Wink makes a throwaway
+WebM (VP9/Opus) copy for Anki via `ffmpeg` and never modifies or moves your
+original recording.
 
 ### 4. Set up a capture source
 
@@ -42,7 +42,7 @@ Standard ffmpeg downloads from ffmpeg.org include both already.
 
 ### 6. Set up your note type's fields and card template
 
-This script only ever writes plain filenames into two fields — your card's
+Wink only ever writes plain filenames into two fields — your card's
 **Back Template** is what turns those into a real, playable, clickable video.
 You need:
 
@@ -89,7 +89,7 @@ You need:
 Run the script once — it will create `config.json` next to it and exit:
 
 ```
-python obs_to_anki.py
+python wink.py
 ```
 
 Edit `config.json`:
@@ -111,14 +111,14 @@ single `src="..."` value can only sensibly hold one filename at a time.
 ### 8. Run it
 
 ```
-python obs_to_anki.py
+python wink.py
 ```
 
 Leave this running in a terminal. Hold your hotkey while watching video,
 release to capture and send. Console output shows each step (recording
 started/stopped, Anki upload result, or any errors).
 
-The very first line printed (`Video to Anki (OBS mode) vX.YYY`) is this
-script's version — handy to have on hand if you ever report an issue, since
-the terminal needs to be restarted after any script update for the new code
-to actually take effect.
+The very first line printed (`Wink vX.YYY`) is this script's version —
+handy to have on hand if you ever report an issue, since the terminal needs
+to be restarted after any script update for the new code to actually take
+effect.

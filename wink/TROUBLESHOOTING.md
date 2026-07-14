@@ -1,6 +1,6 @@
 # Troubleshooting
 
-See [README.md](README.md) for what this tool does, and
+See [README.md](README.md) for what Wink does, and
 [INSTALLATION.md](INSTALLATION.md) for setup steps.
 
 - **"Could not connect to OBS"** — make sure OBS is open, the WebSocket
@@ -29,9 +29,9 @@ See [README.md](README.md) for what this tool does, and
   build.
 - **Poster shows, clicking it loads a player, but nothing actually plays /
   stuck at "0:00" with no duration shown, even though the file plays fine in
-  VLC** — this was the original motivation for switching this script's
-  output to **WebM (VP9/Opus)**. Earlier versions produced MP4/H.264/AAC,
-  which is broadly compatible but not universal: some Anki installs run a
+  VLC** — this was the original motivation for switching Wink's output to
+  **WebM (VP9/Opus)**. Earlier versions produced MP4/H.264/AAC, which is
+  broadly compatible but not universal: some Anki installs run a
   QtWebEngine build without licensed H.264/AAC decoder support, which
   produces exactly this symptom (poster fine, player loads, playback frozen
   at 0:00) even on a completely valid, faststart-corrected, VLC-verified
@@ -43,9 +43,9 @@ See [README.md](README.md) for what this tool does, and
   seeing this symptom on a clip captured with the current version (check the
   console output for "Encoding to WebM (VP9/Opus)" to confirm which pipeline
   ran), please report it — at that point the cause is something else.
-  Clips captured with an older version of this script (MP4-based) may need
-  to be re-captured; re-running an old clip through Anki's media folder
-  won't retroactively convert it.
+  Clips captured with an older version may need to be re-captured;
+  re-running an old clip through Anki's media folder won't retroactively
+  convert it.
 - **No thumbnail/poster shows up** — either the console printed "Could not
   extract a thumbnail" (an `ffmpeg` issue reading the file — very short
   clips fall back to the first frame automatically, so this usually means
@@ -63,7 +63,7 @@ See [README.md](README.md) for what this tool does, and
   is trying to render HTML you wrote into the field directly, instead of a
   bare filename via `{{text:...}}`. Open the field in Anki's HTML editor
   (the `<>` icon in the field toolbar) and confirm it's just a filename like
-  `obs-to-anki-1234567890.webm` — if it's anything else, your template and
+  `wink-1234567890.webm` — if it's anything else, your template and
   `anki_field` don't agree on what the field should contain. See
   INSTALLATION.md step 6.
 - **"No notes edited in the last N day(s)"** — increase `lookback_days`, or
