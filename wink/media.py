@@ -1,0 +1,135 @@
+"""
+media.py
+
+ffmpeg-based media prep: converting the raw OBS recording into an
+Anki-compatible WebM (VP9/Opus) copy, and extracting/decorating a poster
+thumbnail. See prepare_for_anki()'s docstring for why WebM specifically.
+"""
+
+import logging
+import os
+import pathlib
+import shutil
+import subprocess
+
+logger = logging.getLogger("wink")
+
+
+def require_ffmpeg():
+    if shutil.which("ffmpeg") is None:
+        raise RuntimeError(
+            "ffmpeg not found on PATH. Install it (https://ffmpeg.org/download.html) "
+            "and make sure ffmpeg's folder is added to your system PATH, then restart Wink."
+        )
+
+
+def prepare_for_anki(source_path, tmp_dir):
+    """Produces a WebM (VP9 video + Opus audio) copy of the recording for
+    Anki, in the given temp directory, without ever touching the original
+    recording.
+
+    We moved to WebM/VP9 after ruling out every other explanation for clips
+    that played perfectly in VLC (and passed every ffprobe sanity check --
+    correct H.264 High profile, yuv420p, standard AAC audio, faststart
+    metadata placement) but still refused to play in Anki specifically. The
+    remaining explanation: some Anki installations run a QtWebEngine build
+    without licensed H.264/AAC decoder support at all -- a licensing-driven
+    omission that has nothing to do with the file itself, and is separate
+    from Anki's own native playback paths for `[sound:]` audio and images,
+    which is why those keep working fine on the same card.
+
+    VP9 + Opus are royalty-free and guaranteed to be bundled in every
+    Chromium/QtWebEngine build without exception. We always re-encode
+    (rather than trying a fast copy-through path first) since these are
+    short clips and reliability matters more than shaving a couple of
+    seconds off."""
+    require_ffmpeg()
+    webm_path = os.path.join(tmp_dir, pathlib.Path(source_path).stem + ".webm")
+
+    logger.info("Encoding to WebM (VP9/Opus) for Anki compatibility...")
+    encode_cmd = [
+        "ffmpeg", "-y", "-i", source_path,
+        "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-deadline", "good", "-cpu-used", "4",
+        "-c:a", "libopus", "-b:a", "128k",
+        webm_path,
+    ]
+    result = subprocess.run(encode_cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg conversion failed:\n{result.stderr[-1000:]}")
+
+    return webm_path
+
+
+def generate_play_icon(size):
+    """Draws a translucent dark circle with a white play triangle, as an
+    RGBA image, for overlaying onto thumbnail frames so they read as
+    playable video previews at a glance instead of a plain still frame."""
+    from PIL import Image, ImageDraw
+
+    icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(icon)
+    draw.ellipse([0, 0, size - 1, size - 1], fill=(0, 0, 0, 140))
+    inset = size * 0.32
+    top = size * 0.28
+    bottom = size * 0.72
+    # Triangle nudged slightly right of dead-center so it looks visually
+    # centered (a play triangle's own "weight" sits left of its bounding box).
+    draw.polygon(
+        [(inset, top), (inset, bottom), (size - inset * 0.8, size / 2)],
+        fill=(255, 255, 255, 235),
+    )
+    return icon
+
+
+def overlay_play_icon(thumb_path):
+    """Composites a play-button icon onto the center of an existing
+    thumbnail JPEG, in place. Sized relative to the thumbnail's own
+    dimensions so it looks right at any capture resolution. Non-fatal if
+    Pillow isn't installed or anything goes wrong -- a plain thumbnail
+    without the icon is still a fine fallback."""
+    try:
+        from PIL import Image
+    except ImportError:
+        logger.warning("Pillow not installed -- skipping play icon overlay (pip install Pillow to enable).")
+        return
+    try:
+        with Image.open(thumb_path) as frame:
+            frame = frame.convert("RGBA")
+            icon_size = max(48, int(min(frame.width, frame.height) * 0.32))
+            icon = generate_play_icon(icon_size)
+            pos = ((frame.width - icon.width) // 2, (frame.height - icon.height) // 2)
+            frame.alpha_composite(icon, pos)
+            frame.convert("RGB").save(thumb_path, "JPEG", quality=90)
+    except Exception as e:
+        logger.warning("Could not overlay play icon on thumbnail (continuing with a plain thumbnail): %s", e)
+
+
+def extract_thumbnail(source_path, tmp_dir):
+    """Grab the 10th frame of the clip as a JPEG poster image, writing into
+    the given temp directory. Falls back to the first available frame if the
+    clip has fewer than 10 frames. Returns None (rather than raising) if
+    ffmpeg isn't available or extraction fails either way -- a missing poster
+    shouldn't block the rest of the capture from reaching Anki. When
+    successful, also overlays a play-button icon onto the frame."""
+    if shutil.which("ffmpeg") is None:
+        logger.warning("ffmpeg not found on PATH -- skipping thumbnail (video will still be sent).")
+        return None
+
+    thumb_path = os.path.join(tmp_dir, "thumb.jpg")
+
+    primary_cmd = [
+        "ffmpeg", "-y", "-i", source_path,
+        "-vf", "select=eq(n\\,9)", "-vframes", "1", "-q:v", "3",
+        thumb_path,
+    ]
+    result = subprocess.run(primary_cmd, capture_output=True, text=True)
+
+    if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
+        fallback_cmd = ["ffmpeg", "-y", "-i", source_path, "-vframes", "1", "-q:v", "3", thumb_path]
+        result = subprocess.run(fallback_cmd, capture_output=True, text=True)
+        if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
+            logger.warning("Could not extract a thumbnail, continuing without a poster: %s", result.stderr[-300:])
+            return None
+
+    overlay_play_icon(thumb_path)
+    return thumb_path

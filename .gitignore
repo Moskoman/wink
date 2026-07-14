@@ -1,6 +1,9 @@
 # Wink local config (contains your OBS WebSocket password)
 wink/config.json
 
+# Wink's rotating log file (created at runtime -- see logging_setup.py)
+wink/wink.log*
+
 # Archived / inactive components (not tracked)
 archive/
 
