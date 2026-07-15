@@ -28,6 +28,20 @@ STATE_COLORS = {
     "processing": (245, 166, 35),      # amber -- converting/uploading
 }
 
+# The live tray icon renders at a small size (16-32px depending on Windows
+# display scaling) -- handing pystray the full 256px logo and letting it
+# (or Windows) scale down at render time produced visibly jagged edges,
+# since that scaling step isn't guaranteed to use a smooth filter. Instead
+# we downscale to this size ourselves with Lanczos resampling before
+# handing the image off, so the edge antialiasing is already baked in and
+# whatever scaling happens after that has much less distance to travel.
+TRAY_ICON_SIZE = 64
+
+try:
+    _LANCZOS = Image.Resampling.LANCZOS
+except AttributeError:  # Pillow < 9.1
+    _LANCZOS = Image.LANCZOS
+
 
 def _resource_base_dir():
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -100,9 +114,10 @@ def build_icon_image(state):
     color = STATE_COLORS.get(state, STATE_COLORS["idle"])
     logo = _load_logo()
     if logo is not None:
-        return _recolor_logo(logo, color)
+        recolored = _recolor_logo(logo, color)
+        return recolored.resize((TRAY_ICON_SIZE, TRAY_ICON_SIZE), _LANCZOS)
 
-    size = 64
+    size = TRAY_ICON_SIZE
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     draw.ellipse([4, 4, size - 4, size - 4], fill=color)
