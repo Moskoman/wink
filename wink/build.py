@@ -87,18 +87,22 @@ def check_pyinstaller():
 
 
 def build_icon():
-    """Renders Wink's tray mark as a multi-resolution .ico for the exe.
-    Best-effort -- a missing icon isn't worth failing the whole build over."""
+    """Renders Wink's brand mark as a multi-resolution .ico for the exe.
+    Uses build_app_icon_image() (the logo at its own natural color) rather
+    than the live tray icon's state-recolored build_icon_image() -- the
+    exe's file icon represents the app itself, not a momentary
+    connection/recording state. Best-effort -- a missing icon isn't worth
+    failing the whole build over."""
     try:
         sys.path.insert(0, str(HERE))
-        from tray import build_icon_image
+        from tray import build_app_icon_image
     except Exception as e:
         print(f"Could not generate an icon (continuing without one): {e}")
         return None
 
     icon_path = HERE / "build_assets" / "wink.ico"
     icon_path.parent.mkdir(parents=True, exist_ok=True)
-    img = build_icon_image("idle")
+    img = build_app_icon_image()
     img.save(icon_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     return icon_path
 
@@ -129,10 +133,10 @@ def main():
     if icon_path:
         cmd += ["--icon", str(icon_path)]
 
-    # Bundles wink/assets/ (currently just the capture overlay's optional
-    # GIF files, see capture_overlay.py's ASSETS_DIR) into the exe if it
-    # exists. capture_overlay.py resolves ASSETS_DIR against
-    # sys._MEIPASS at runtime when frozen, which is exactly where
+    # Bundles wink/assets/ (the capture overlay's GIFs and the logo.png
+    # brand asset -- see capture_overlay.py's ASSETS_DIR and tray.py's
+    # LOGO_PATH) into the exe if it exists. Both resolve their asset paths
+    # against sys._MEIPASS at runtime when frozen, which is exactly where
     # PyInstaller extracts --add-data'd files to -- so anything dropped
     # into wink/assets/ before running build.py just works, no further
     # wiring needed.

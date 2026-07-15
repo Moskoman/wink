@@ -65,7 +65,7 @@ logger = logging.getLogger("wink")
 
 SLOT_ORDER = ("video", "audio", "screenshot")
 
-DOT_SIZE = 28
+DOT_SIZE = 19  # ~2/3 of the original 28px
 DOT_GAP = 12
 MARGIN = 14
 

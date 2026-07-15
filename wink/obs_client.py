@@ -258,7 +258,16 @@ class Recorder:
         against obsws_python's source: GetCurrentProgramScene ->
         currentProgramSceneName, GetSourceScreenshot -> imageData). PNG is
         requested from OBS (safest universally-supported format) and
-        normalized to JPEG by media.save_screenshot_data_url()."""
+        normalized to JPEG by media.save_screenshot_data_url().
+
+        Deliberately no "processing" capture-state transition here (unlike
+        start()/stop()) -- a screenshot's post-capture work (a JPEG resize
+        + a Pillow composite for the poster copy, then one AnkiConnect
+        call) finishes fast enough that a whole extra indicator phase
+        would just be a flash on screen rather than something a person
+        actually perceives. The screenshot dot's "capturing" animation
+        (still playing, mid-idle-loop by this point) just continues
+        uninterrupted until success/error replaces it."""
         if not self.connected or self.client is None:
             logger.warning("Screenshot hotkey pressed, but not connected to OBS.")
             self.on_capture_state("screenshot", "error")
@@ -285,8 +294,6 @@ class Recorder:
             self.on_error(str(e))
             self.on_capture_state("screenshot", "error")
             return
-
-        self.on_capture_state("screenshot", "processing")
 
         tmp_dir = tempfile.mkdtemp(prefix="wink_shot_")
         try:
