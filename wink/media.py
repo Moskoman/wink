@@ -107,14 +107,26 @@ def prepare_for_anki(source_path, tmp_dir):
     Chromium/QtWebEngine build without exception. We always re-encode
     (rather than trying a fast copy-through path first) since these are
     short clips and reliability matters more than shaving a couple of
-    seconds off."""
+    seconds off.
+
+    VP9 is inherently much slower to encode than H.264 -- that's the real
+    cost of the compatibility fix above, not something wrong with this
+    machine. libvpx-vp9 also doesn't parallelize across CPU cores by
+    default the way most encoders do; -row-mt/-tile-columns/-threads
+    below turn that on explicitly, which is the single biggest lever for
+    wall-clock speed on a multi-core machine. -cpu-used bumped from 4 to
+    5 (a faster search preset, small compression-efficiency cost) -- fine
+    here since these are short screen-capture clips, not archival
+    masters."""
     require_ffmpeg()
     ffmpeg_exe = get_ffmpeg_exe()
     webm_path = os.path.join(tmp_dir, pathlib.Path(source_path).stem + ".webm")
+    threads = str(min(os.cpu_count() or 4, 8))
 
     encode_cmd = [
         ffmpeg_exe, "-y", "-i", source_path,
-        "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-deadline", "good", "-cpu-used", "4",
+        "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-deadline", "good", "-cpu-used", "5",
+        "-row-mt", "1", "-tile-columns", "2", "-threads", threads,
         "-c:a", "libopus", "-b:a", "128k",
         webm_path,
     ]
@@ -191,36 +203,59 @@ def generate_play_icon(size):
     return icon
 
 
-def overlay_play_icon(thumb_path):
-    """Composites a play-button icon onto the center of an existing
-    thumbnail JPEG, in place. Sized relative to the thumbnail's own
-    dimensions so it looks right at any capture resolution. Non-fatal if
-    Pillow isn't installed or anything goes wrong -- a plain thumbnail
-    without the icon is still a fine fallback."""
+def overlay_play_icon(image_path):
+    """Composites a play-button icon onto the center of an existing JPEG,
+    in place. Sized relative to the image's own dimensions so it looks
+    right at any capture resolution. Non-fatal if Pillow isn't installed
+    or anything goes wrong -- a plain image without the icon is still a
+    fine fallback.
+
+    Called on a dedicated COPY of a frame/screenshot (see
+    make_poster_copy()), never on the original -- anki_poster_field is
+    meant to visually read as "click here to play the video," so it gets
+    this overlay, but anki_picture_field is meant to be a plain still
+    image and must not be mutated by this."""
     try:
         from PIL import Image
     except ImportError:
         logger.warning("Pillow not installed -- skipping play icon overlay (pip install Pillow to enable).")
         return
     try:
-        with Image.open(thumb_path) as frame:
+        with Image.open(image_path) as frame:
             frame = frame.convert("RGBA")
             icon_size = max(48, int(min(frame.width, frame.height) * 0.32))
             icon = generate_play_icon(icon_size)
             pos = ((frame.width - icon.width) // 2, (frame.height - icon.height) // 2)
             frame.alpha_composite(icon, pos)
-            frame.convert("RGB").save(thumb_path, "JPEG", quality=90)
+            frame.convert("RGB").save(image_path, "JPEG", quality=90)
     except Exception as e:
-        logger.warning("Could not overlay play icon on thumbnail (continuing with a plain thumbnail): %s", e)
+        logger.warning("Could not overlay play icon (continuing with a plain image): %s", e)
+
+
+def make_poster_copy(image_path, tmp_dir):
+    """Duplicates image_path into tmp_dir and overlays the play-button icon
+    onto ONLY the copy, leaving the original untouched. VideoPoster and
+    Picture are both meant to show the exact same source frame/screenshot,
+    but VideoPoster should carry the "play" overlay (it represents the
+    video) while Picture should be the plain image -- this is how the two
+    end up as genuinely different files instead of accidentally sharing
+    one (which is what caused Picture to show the play icon too)."""
+    poster_path = os.path.join(tmp_dir, "poster-" + os.path.basename(image_path))
+    shutil.copyfile(image_path, poster_path)
+    overlay_play_icon(poster_path)
+    return poster_path
 
 
 def extract_thumbnail(source_path, tmp_dir):
-    """Grab the 10th frame of the clip as a JPEG poster image, writing into
-    the given temp directory. Falls back to the first available frame if the
-    clip has fewer than 10 frames. Returns None (rather than raising) if
-    ffmpeg isn't available or extraction fails either way -- a missing poster
-    shouldn't block the rest of the capture from reaching Anki. When
-    successful, also overlays a play-button icon onto the frame."""
+    """Grab the 10th frame of the clip as a plain JPEG poster image (no
+    play-icon overlay), writing into the given temp directory. Falls back
+    to the first available frame if the clip has fewer than 10 frames.
+    Returns None (rather than raising) if ffmpeg isn't available or
+    extraction fails either way -- a missing poster shouldn't block the
+    rest of the capture from reaching Anki. Callers that want an overlaid
+    "video poster" variant should call make_poster_copy() on the result;
+    this function itself always returns the plain frame, since it also
+    backs anki_picture_field, which must stay a plain image."""
     ffmpeg_exe = get_ffmpeg_exe()
     if ffmpeg_exe == "ffmpeg" and shutil.which("ffmpeg") is None:
         logger.warning("ffmpeg not found on PATH -- skipping thumbnail (video will still be sent).")
@@ -242,17 +277,18 @@ def extract_thumbnail(source_path, tmp_dir):
             logger.warning("Could not extract a thumbnail, continuing without a poster: %s", result.stderr[-300:])
             return None
 
-    overlay_play_icon(thumb_path)
     return thumb_path
 
 
 def save_screenshot_data_url(data_url, tmp_dir):
     """Decodes a base64 `data:image/...;base64,...` URL -- the shape OBS's
-    GetSourceScreenshot request returns -- and saves it as a JPEG in
-    tmp_dir, normalizing whatever format OBS gave us (we ask for PNG, the
-    safest universally-supported option) to match every other poster image
-    Wink produces. Caller is expected to run overlay_play_icon() on the
-    result afterward, same as the auto-extracted poster."""
+    GetSourceScreenshot request returns -- and saves it as a plain JPEG
+    (no overlay) in tmp_dir, normalizing whatever format OBS gave us (we
+    ask for PNG, the safest universally-supported option) to match every
+    other image Wink produces. Callers that want an overlaid "video
+    poster" variant should call make_poster_copy() on the result --
+    this function's own output backs anki_picture_field directly, and
+    must stay unmodified."""
     from PIL import Image
 
     _, _, b64data = data_url.partition(",")

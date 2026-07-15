@@ -48,8 +48,14 @@ def get_most_recent_note(url, lookback_days):
     return infos[0]
 
 
-def _store_media(url, path, ts, suffix, label):
-    filename = f"wink-{ts}{suffix}"
+def _store_media(url, path, ts, suffix, label, tag=""):
+    """tag distinguishes multiple files generated from the same capture at
+    the same timestamp -- e.g. the plain "picture" frame and the
+    overlaid "poster" copy of that same frame both get filenames built
+    from the same `ts`, so without a tag they'd collide on an identical
+    filename ("wink-<ts>.jpg" for both) and one would silently overwrite
+    the other in Anki's media folder."""
+    filename = f"wink-{ts}{tag}{suffix}"
     logger.info("Storing %s in Anki: %s", label, filename)
     # storeMediaFile accepts a local `path` directly (no base64 needed)
     # since Wink runs on the same machine as Anki.
@@ -67,12 +73,20 @@ def _make_ts():
     return time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"{int((now % 1) * 1000):03d}"
 
 
-def send_capture_to_anki(cfg, video_path=None, thumb_path=None, audio_path=None):
-    """Uploads whichever of {video, poster thumbnail, audio} were produced
-    by a capture, into their configured fields on the most recently
-    modified note. Any of the three may be None/absent -- the video
-    hotkey passes all three it has (poster and audio are each optional
-    depending on config), the audio-only hotkey passes just audio_path."""
+def send_capture_to_anki(cfg, video_path=None, thumb_path=None, poster_path=None, audio_path=None):
+    """Uploads whichever of {video, picture frame, video poster, audio}
+    were produced by a capture, into their configured fields on the most
+    recently modified note. Any of the four may be None/absent -- the
+    video hotkey passes video_path/thumb_path/poster_path/audio_path
+    (poster and audio each optional depending on config), the audio-only
+    hotkey passes just audio_path.
+
+    thumb_path and poster_path are two DIFFERENT files generated from the
+    same source frame (see media.make_poster_copy): thumb_path is the
+    plain frame, for anki_picture_field; poster_path is a copy with the
+    play-icon overlay composited on, for anki_poster_field. They used to
+    be the same single file written into both fields, which meant Picture
+    incorrectly showed the "play" overlay too."""
     url = cfg["anki_connect_url"]
     ts = _make_ts()
     note = get_most_recent_note(url, cfg["lookback_days"])
@@ -91,29 +105,37 @@ def send_capture_to_anki(cfg, video_path=None, thumb_path=None, audio_path=None)
         # sensibly hold one filename at a time.
         fields_to_update[field_name] = _store_media(url, video_path, ts, pathlib.Path(video_path).suffix, "video")
 
-    # The thumbnail goes into BOTH anki_poster_field and anki_picture_field
-    # when both are configured -- some note types use one field name for
-    # the video's own poster frame and a separate "Picture" field for a
-    # plain still image shown elsewhere on the card. Uploaded once and the
-    # same filename is written into whichever of the two fields actually
-    # exist on this note type.
+    # anki_poster_field keeps this app's established bare-filename
+    # convention (it's consumed by the same kind of custom card template
+    # as anki_field/Video -- see the comment above). Gets the overlaid
+    # "play" copy.
     poster_field_name = (cfg.get("anki_poster_field") or "").strip()
+    if poster_path and os.path.exists(poster_path) and poster_field_name:
+        if poster_field_name in note["fields"]:
+            fields_to_update[poster_field_name] = _store_media(url, poster_path, ts, ".jpg", "poster", tag="-poster")
+        else:
+            logger.warning(
+                'Note type "%s" has no field called "%s" -- skipping poster field '
+                "(video will still be attached, just without a poster).",
+                note["modelName"], poster_field_name,
+            )
+
+    # anki_picture_field is treated as a normal Anki media field, not a
+    # bare-filename one -- most note types render {{Picture}} expecting
+    # actual <img> HTML the way Anki's own note editor writes it, so a
+    # bare filename here just shows as literal text instead of an image.
+    # Gets the plain (non-overlaid) frame.
     picture_field_name = (cfg.get("anki_picture_field") or "").strip()
-    if thumb_path and os.path.exists(thumb_path) and (poster_field_name or picture_field_name):
-        thumb_filename = None
-        for field_name, label in ((poster_field_name, "poster"), (picture_field_name, "picture")):
-            if not field_name:
-                continue
-            if field_name not in note["fields"]:
-                logger.warning(
-                    'Note type "%s" has no field called "%s" -- skipping %s field '
-                    "(video will still be attached, just without this field's thumbnail).",
-                    note["modelName"], field_name, label,
-                )
-                continue
-            if thumb_filename is None:
-                thumb_filename = _store_media(url, thumb_path, ts, ".jpg", "thumbnail")
-            fields_to_update[field_name] = thumb_filename
+    if thumb_path and os.path.exists(thumb_path) and picture_field_name:
+        if picture_field_name in note["fields"]:
+            picture_filename = _store_media(url, thumb_path, ts, ".jpg", "picture", tag="-picture")
+            fields_to_update[picture_field_name] = f'<img src="{picture_filename}">'
+        else:
+            logger.warning(
+                'Note type "%s" has no field called "%s" -- skipping picture field '
+                "(video will still be attached, just without this field's image).",
+                note["modelName"], picture_field_name,
+            )
 
     audio_field_name = (cfg.get("anki_audio_field") or "").strip()
     if audio_path and os.path.exists(audio_path) and audio_field_name:
@@ -153,14 +175,15 @@ def send_capture_to_anki(cfg, video_path=None, thumb_path=None, audio_path=None)
     logger.info('Added to card: "%s"', preview)
 
 
-def send_screenshot_as_poster(cfg, image_path):
-    """Uploads a manually-captured screenshot as the new poster for the
-    most recently modified note, replacing whatever was there before (the
-    auto-picked video frame, or an earlier screenshot). Writes into BOTH
-    anki_poster_field and anki_picture_field (whichever exist on the note
-    type) -- same reasoning as the thumbnail branch of
-    send_capture_to_anki: some note types keep a separate "Picture" field
-    alongside the video poster field."""
+def send_screenshot_as_poster(cfg, plain_path=None, poster_path=None):
+    """Uploads a manually-captured screenshot, replacing whatever was on
+    the most recently modified note before (the auto-picked video frame,
+    or an earlier screenshot). plain_path and poster_path are two
+    different files from the same screenshot (see media.make_poster_copy)
+    -- plain_path (no overlay) goes into anki_picture_field as <img> HTML,
+    poster_path (with the play-icon overlay) goes into anki_poster_field
+    as a bare filename, matching send_capture_to_anki's split for the
+    same reasons (see its docstring)."""
     url = cfg["anki_connect_url"]
     poster_field_name = (cfg.get("anki_poster_field") or "").strip()
     picture_field_name = (cfg.get("anki_picture_field") or "").strip()
@@ -173,19 +196,27 @@ def send_screenshot_as_poster(cfg, image_path):
 
     ts = _make_ts()
     fields_to_update = {}
-    filename = None
-    for field_name, label in ((poster_field_name, "poster"), (picture_field_name, "picture")):
-        if not field_name:
-            continue
-        if field_name not in note["fields"]:
-            logger.warning(
-                'Note type "%s" has no field called "%s" -- skipping %s field for this screenshot.',
-                note["modelName"], field_name, label,
+
+    if poster_path and poster_field_name:
+        if poster_field_name in note["fields"]:
+            fields_to_update[poster_field_name] = _store_media(
+                url, poster_path, ts, ".jpg", "screenshot poster", tag="-poster"
             )
-            continue
-        if filename is None:
-            filename = _store_media(url, image_path, ts, ".jpg", "screenshot")
-        fields_to_update[field_name] = filename
+        else:
+            logger.warning(
+                'Note type "%s" has no field called "%s" -- skipping poster field for this screenshot.',
+                note["modelName"], poster_field_name,
+            )
+
+    if plain_path and picture_field_name:
+        if picture_field_name in note["fields"]:
+            picture_filename = _store_media(url, plain_path, ts, ".jpg", "screenshot picture", tag="-picture")
+            fields_to_update[picture_field_name] = f'<img src="{picture_filename}">'
+        else:
+            logger.warning(
+                'Note type "%s" has no field called "%s" -- skipping picture field for this screenshot.',
+                note["modelName"], picture_field_name,
+            )
 
     if not fields_to_update:
         raise RuntimeError(
@@ -194,7 +225,7 @@ def send_screenshot_as_poster(cfg, image_path):
         )
 
     anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": fields_to_update})
-    logger.info("Screenshot set as poster: %s (fields: %s)", filename, list(fields_to_update.keys()))
+    logger.info("Screenshot set (fields: %s)", list(fields_to_update.keys()))
 
 
 def open_note_in_anki(cfg, note_id):
