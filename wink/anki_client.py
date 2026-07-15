@@ -1,12 +1,22 @@
 """
 anki_client.py
 
-Thin wrapper around the AnkiConnect HTTP API. send_clip_to_anki() is the
-main entry point, called by obs_client.Recorder once a clip (and optional
-thumbnail) are ready on disk. get_last_card_summary() backs the "last
-card" panel in the main window.
+Thin wrapper around the AnkiConnect HTTP API.
+
+send_capture_to_anki() handles the video-hotkey and audio-hotkey outcomes
+(any combination of video/poster/audio, whichever were produced) and
+send_screenshot_as_poster() handles the screenshot hotkey (which bypasses
+the recording pipeline entirely and just replaces the poster). Both patch
+only the field(s) they're given -- multiple captures landing on the same
+card in quick succession (e.g. a video capture followed by a screenshot a
+moment later) don't stomp on each other, since each call independently
+looks up "most recently modified note" and updates only its own field(s).
+
+get_last_card_summary() backs the "last card" panel in the main window,
+including fetching the poster image itself for the thumbnail preview.
 """
 
+import base64
 import logging
 import os
 import pathlib
@@ -38,44 +48,67 @@ def get_most_recent_note(url, lookback_days):
     return infos[0]
 
 
-def send_clip_to_anki(cfg, file_path, thumb_path=None):
+def _store_media(url, path, ts, suffix, label):
+    filename = f"wink-{ts}{suffix}"
+    logger.info("Storing %s in Anki: %s", label, filename)
+    # storeMediaFile accepts a local `path` directly (no base64 needed)
+    # since Wink runs on the same machine as Anki.
+    anki_connect(url, "storeMediaFile", filename=filename, path=str(pathlib.Path(path).resolve()))
+    return filename
+
+
+def send_capture_to_anki(cfg, video_path=None, thumb_path=None, audio_path=None):
+    """Uploads whichever of {video, poster thumbnail, audio} were produced
+    by a capture, into their configured fields on the most recently
+    modified note. Any of the three may be None/absent -- the video
+    hotkey passes all three it has (poster and audio are each optional
+    depending on config), the audio-only hotkey passes just audio_path."""
     url = cfg["anki_connect_url"]
-    field_name = cfg["anki_field"]
-    poster_field_name = (cfg.get("anki_poster_field") or "").strip()
-
     ts = int(time.time() * 1000)
-    filename = f"wink-{ts}{pathlib.Path(file_path).suffix}"
-
-    logger.info("Storing media file in Anki: %s", filename)
-    # storeMediaFile accepts a local `path` directly (no base64 needed) since
-    # this script runs on the same machine as Anki.
-    anki_connect(url, "storeMediaFile", filename=filename, path=str(pathlib.Path(file_path).resolve()))
-
     note = get_most_recent_note(url, cfg["lookback_days"])
-    if field_name not in note["fields"]:
-        raise RuntimeError(
-            f'Note type "{note["modelName"]}" has no field called "{field_name}". '
-            f'Edit anki_field in config.json. Available fields: {list(note["fields"].keys())}'
-        )
+    fields_to_update = {}
 
-    # We write the BARE filename into the field, not an HTML tag -- see
-    # README.md ("Important" note) for why. We always replace rather than
-    # append: a field consumed as a single src= value can only sensibly
-    # hold one filename at a time.
-    fields_to_update = {field_name: filename}
+    if video_path:
+        field_name = cfg["anki_field"]
+        if field_name not in note["fields"]:
+            raise RuntimeError(
+                f'Note type "{note["modelName"]}" has no field called "{field_name}". '
+                f'Edit anki_field in Settings. Available fields: {list(note["fields"].keys())}'
+            )
+        # We write the BARE filename into the field, not an HTML tag -- see
+        # README.md ("Important" note) for why. We always replace rather
+        # than append: a field consumed as a single src= value can only
+        # sensibly hold one filename at a time.
+        fields_to_update[field_name] = _store_media(url, video_path, ts, pathlib.Path(video_path).suffix, "video")
 
+    poster_field_name = (cfg.get("anki_poster_field") or "").strip()
     if thumb_path and os.path.exists(thumb_path) and poster_field_name:
         if poster_field_name in note["fields"]:
-            poster_filename = f"wink-{ts}.jpg"
-            logger.info("Storing thumbnail in Anki: %s", poster_filename)
-            anki_connect(url, "storeMediaFile", filename=poster_filename, path=str(pathlib.Path(thumb_path).resolve()))
-            fields_to_update[poster_field_name] = poster_filename
+            fields_to_update[poster_field_name] = _store_media(url, thumb_path, ts, ".jpg", "thumbnail")
         else:
             logger.warning(
                 'Note type "%s" has no field called "%s" -- skipping poster '
                 "(video will still be attached, just without a thumbnail).",
                 note["modelName"], poster_field_name,
             )
+
+    audio_field_name = (cfg.get("anki_audio_field") or "").strip()
+    if audio_path and os.path.exists(audio_path) and audio_field_name:
+        if audio_field_name in note["fields"]:
+            # Audio uses Anki's own native [sound:...] tag handling --
+            # unlike Video/VideoPoster, this field's raw content IS the
+            # tag, not a bare filename for a template to build markup from.
+            audio_filename = _store_media(url, audio_path, ts, ".mp3", "audio")
+            fields_to_update[audio_field_name] = f"[sound:{audio_filename}]"
+        else:
+            logger.warning(
+                'Note type "%s" has no field called "%s" -- skipping audio.',
+                note["modelName"], audio_field_name,
+            )
+
+    if not fields_to_update:
+        logger.warning("Nothing to attach to Anki -- no matching fields configured for this capture.")
+        return
 
     anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": fields_to_update})
 
@@ -84,12 +117,37 @@ def send_clip_to_anki(cfg, file_path, thumb_path=None):
     logger.info('Added to card: "%s"', preview)
 
 
+def send_screenshot_as_poster(cfg, image_path):
+    """Uploads a manually-captured screenshot as the new poster for the
+    most recently modified note, replacing whatever was there before (the
+    auto-picked video frame, or an earlier screenshot). No separate field
+    -- the screenshot hotkey targets anki_poster_field directly."""
+    url = cfg["anki_connect_url"]
+    poster_field_name = (cfg.get("anki_poster_field") or "").strip()
+    if not poster_field_name:
+        raise RuntimeError("anki_poster_field isn't configured -- nothing to attach the screenshot to.")
+
+    note = get_most_recent_note(url, cfg["lookback_days"])
+    if poster_field_name not in note["fields"]:
+        raise RuntimeError(
+            f'Note type "{note["modelName"]}" has no field called "{poster_field_name}". '
+            f"Edit anki_poster_field in Settings."
+        )
+
+    ts = int(time.time() * 1000)
+    filename = _store_media(url, image_path, ts, ".jpg", "screenshot")
+    anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": {poster_field_name: filename}})
+    logger.info("Screenshot set as poster: %s", filename)
+
+
 def get_last_card_summary(cfg):
-    """Returns {"word", "note_id", "deck", "model"} for the most recently
-    modified note within the configured lookback window -- "word" is just
-    that note's first field, HTML-stripped, same as the log preview line
-    uses; there's no assumption about your note type's field names. Backs
-    the "Last card" panel in the main window. Raises the same way
+    """Returns {"word", "note_id", "deck", "model", "poster_bytes"} for the
+    most recently modified note within the configured lookback window --
+    "word" is just that note's first field, HTML-stripped, same as the log
+    preview line uses; there's no assumption about your note type's field
+    names. "poster_bytes" is the raw image bytes for anki_poster_field's
+    current value (None if there's no poster field/value/file), used for
+    the thumbnail preview in the "last card" panel. Raises the same way
     get_most_recent_note() does (e.g. no notes found, AnkiConnect
     unreachable) -- callers should catch and treat as "nothing to show"."""
     url = cfg["anki_connect_url"]
@@ -105,9 +163,22 @@ def get_last_card_summary(cfg):
         if cards_info:
             deck = cards_info[0].get("deckName", "?")
 
+    poster_bytes = None
+    poster_field_name = (cfg.get("anki_poster_field") or "").strip()
+    if poster_field_name and poster_field_name in note["fields"]:
+        poster_filename = (note["fields"][poster_field_name]["value"] or "").strip()
+        if poster_filename:
+            try:
+                b64 = anki_connect(url, "retrieveMediaFile", filename=poster_filename)
+                if b64:
+                    poster_bytes = base64.b64decode(b64)
+            except Exception as e:
+                logger.warning("Could not retrieve poster image %s: %s", poster_filename, e)
+
     return {
         "word": word[:80] or str(note["noteId"]),
         "note_id": note["noteId"],
         "deck": deck,
         "model": note["modelName"],
+        "poster_bytes": poster_bytes,
     }

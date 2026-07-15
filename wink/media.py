@@ -2,10 +2,13 @@
 media.py
 
 ffmpeg-based media prep: converting the raw OBS recording into an
-Anki-compatible WebM (VP9/Opus) copy, and extracting/decorating a poster
-thumbnail. See prepare_for_anki()'s docstring for why WebM specifically.
+Anki-compatible WebM (VP9/Opus) copy, extracting/decorating a poster
+thumbnail, pulling out an audio-only mp3, and normalizing an OBS-sourced
+screenshot into the same poster format.
 """
 
+import base64
+import io
 import logging
 import os
 import pathlib
@@ -119,6 +122,39 @@ def prepare_for_anki(source_path, tmp_dir):
     return webm_path
 
 
+def extract_audio(source_path, tmp_dir):
+    """Extracts just the audio track from the original OBS recording as an
+    mp3, in the given temp directory. Used by both the audio-only hotkey
+    (which skips video/poster entirely) and by the video hotkey (which
+    also always attaches audio alongside the video, when an audio field is
+    configured). Runs off the original recording directly, same as
+    extract_thumbnail() -- no reason to wait on or depend on the WebM
+    conversion just for the audio track.
+
+    mp3 rather than Opus/AAC here specifically because Anki's native
+    `[sound:...]` tag handling plays mp3 everywhere without exception --
+    this sidesteps the exact kind of codec-support gap that motivated the
+    video pipeline's move to WebM/VP9/Opus in the first place."""
+    require_ffmpeg()
+    ffmpeg_exe = get_ffmpeg_exe()
+    mp3_path = os.path.join(tmp_dir, pathlib.Path(source_path).stem + ".mp3")
+
+    encode_cmd = [ffmpeg_exe, "-y", "-i", source_path, "-vn", "-c:a", "libmp3lame", "-q:a", "2", mp3_path]
+
+    logger.info("Extracting audio (mp3) for Anki...")
+    result = subprocess.run(encode_cmd, capture_output=True, text=True)
+
+    if result.returncode != 0:
+        logger.warning("First audio extraction attempt failed -- retrying once after a short delay: %s", result.stderr[-300:])
+        time.sleep(1.0)
+        result = subprocess.run(encode_cmd, capture_output=True, text=True)
+
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg audio extraction failed:\n{result.stderr[-1000:]}")
+
+    return mp3_path
+
+
 def generate_play_icon(size):
     """Draws a translucent dark circle with a white play triangle, as an
     RGBA image, for overlaying onto thumbnail frames so they read as
@@ -193,3 +229,20 @@ def extract_thumbnail(source_path, tmp_dir):
 
     overlay_play_icon(thumb_path)
     return thumb_path
+
+
+def save_screenshot_data_url(data_url, tmp_dir):
+    """Decodes a base64 `data:image/...;base64,...` URL -- the shape OBS's
+    GetSourceScreenshot request returns -- and saves it as a JPEG in
+    tmp_dir, normalizing whatever format OBS gave us (we ask for PNG, the
+    safest universally-supported option) to match every other poster image
+    Wink produces. Caller is expected to run overlay_play_icon() on the
+    result afterward, same as the auto-extracted poster."""
+    from PIL import Image
+
+    _, _, b64data = data_url.partition(",")
+    raw = base64.b64decode(b64data)
+    path = os.path.join(tmp_dir, "screenshot.jpg")
+    with Image.open(io.BytesIO(raw)) as img:
+        img.convert("RGB").save(path, "JPEG", quality=92)
+    return path

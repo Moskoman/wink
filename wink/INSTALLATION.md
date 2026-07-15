@@ -47,20 +47,27 @@ Python installer and make sure "tcl/tk and IDLE" is checked.
 
 ### 6. Set up your note type's fields and card template
 
-Wink only ever writes plain filenames into two fields — your card's
-**Back Template** is what turns those into a real, playable, clickable video.
-You need:
+Wink writes plain filenames into Video/Poster (your card's **Back
+Template** is what turns those into a real, playable, clickable video) and
+a `[sound:...]` tag directly into Audio (which Anki renders natively --
+no template work needed for that one). You need:
 
 1. **A `Video` field** (or whatever name you put in `anki_field`) — holds
    the clip's filename. You very likely already have this if a video has
    shown up on your cards before.
 2. **A `VideoPoster` field** (or whatever name you put in
-   `anki_poster_field`) — holds the thumbnail's filename. Add it via
+   `anki_poster_field`) — holds the poster's filename (from either the
+   auto-picked video frame or the Screenshot hotkey). Add it via
    **Anki → Notetype → Fields... → Add** if it doesn't exist yet. If you'd
-   rather skip the thumbnail entirely, set `anki_poster_field` to `""` in
-   `config.json` and skip the field — the video will just always show at
-   full size with no click-to-zoom.
-3. **Your Back Template updated** to build the small clickable thumbnail
+   rather skip the poster entirely, set `anki_poster_field` to `""` in
+   Settings and skip the field — the video will just always show at full
+   size with no click-to-zoom, and the Screenshot hotkey won't have
+   anywhere to attach its capture.
+3. **(Optional) An `Audio` field** (or whatever name you put in
+   `anki_audio_field`) — no template changes needed here at all; Anki
+   renders `[sound:...]` tags natively as soon as the field exists. Leave
+   `anki_audio_field` blank in Settings if you don't want this.
+4. **Your Back Template updated** to build the small clickable thumbnail
    from those two fields. Open **Anki → Notetype → Cards...**, find the
    block that currently renders your video (something like
    `<video ... src="{{text:Video}}"></video>`), and replace it with:
@@ -105,20 +112,22 @@ Click **Settings...** in the window and fill in:
 |---|---|---|
 | Host / Port | Where OBS's WebSocket server is listening | `localhost` / `4455` |
 | Password | From OBS's WebSocket Server Settings (step 2) | *(required)* |
-| Hotkey | Ctrl/Alt/Shift checkboxes + a single key — hold this combo to record | Ctrl+Shift+X |
-| Video field / Poster field | Which Anki fields get the clip/thumbnail filenames | `Video` / `VideoPoster` |
+| **Detect from OBS** | Reads Port + Password straight from OBS's own config file (`%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`) instead of copying them by hand. Only works if you've opened WebSocket Server Settings in OBS at least once (that's what creates the file) -- Wink only reads this file, never writes to it. | -- |
+| Video / Audio / Screenshot hotkeys | Ctrl/Alt/Shift checkboxes + a single key, one row per hotkey. Video and Audio must be held; Screenshot is a single press. All three must be different combos. | Ctrl+Shift+X / Ctrl+Shift+A / Ctrl+Shift+S |
+| Video field / Poster field / Audio field | Which Anki fields get the clip filename / poster filename / `[sound:...]` tag. Leave Poster or Audio blank to disable that attachment entirely. | `Video` / `VideoPoster` / `Audio` |
 | Lookback (days) | How far back to search for the "most recent" note | `2` |
 | AnkiConnect URL | AnkiConnect endpoint | `http://127.0.0.1:8765` |
 | Max record (sec) | Safety cap in case a release is somehow missed | `60` |
 
-Click **Save** — Wink reconnects to OBS and re-arms the hotkey immediately,
-no restart needed. (Under the hood this is still just `config.json` next to
-the app; the Settings screen is the supported way to edit it now, but
-hand-editing the file still works fine too if you ever need to.)
+Click **Save** — Wink reconnects to OBS and re-arms all three hotkeys
+immediately, no restart needed. (Under the hood this is still just
+`config.json` next to the app; the Settings screen is the supported way to
+edit it now, but hand-editing the file still works fine too if you ever
+need to.)
 
-Both Anki fields are always **replaced**, not appended — a field consumed
-as a single `src="..."` value can only sensibly hold one filename at a
-time.
+Video/Poster/Audio fields are always **replaced**, not appended — a field
+consumed as a single `src="..."` or `[sound:...]` value can only sensibly
+hold one thing at a time.
 
 ### 8. Run it
 
@@ -126,11 +135,19 @@ time.
 python wink.py
 ```
 
-The window shows current status and the last card modified (Word / Deck /
-Type / ID); minimize or close it and Wink keeps running from the tray.
-Hold your hotkey while watching video, release to capture and send — the
-tray icon goes red while recording, amber while converting/uploading, then
-back to teal, and the "last card" panel refreshes automatically.
+The window shows current status and the last card modified (poster image,
+Word / Deck / Type / ID); minimize or close it (via the title bar's own
+buttons -- there's no native window frame) and Wink keeps running from the
+tray.
+
+- **Hold Video**, release to capture and send video + poster (+ audio, if
+  configured) — the tray icon goes red while recording, amber while
+  converting/uploading, then back to teal.
+- **Hold Audio**, release to capture and send just the audio track.
+- **Press Screenshot** once to instantly grab OBS's current view and set
+  it as the new poster.
+
+The "last card" panel refreshes automatically after each of these.
 
 Nothing prints to a console by default. If you want to watch it happen live
 (e.g. while setting things up), either run `python wink.py` from a terminal
