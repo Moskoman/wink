@@ -107,8 +107,21 @@ def send_capture_to_anki(cfg, video_path=None, thumb_path=None, audio_path=None)
             )
 
     if not fields_to_update:
-        logger.warning("Nothing to attach to Anki -- no matching fields configured for this capture.")
-        return
+        # Previously this just logged a warning and returned -- which meant
+        # the audio-only hotkey (video_path/thumb_path both None, so this is
+        # the ONLY thing the call was trying to do) could fail completely
+        # with nothing but a line in wink.log to show for it: OBS would
+        # record fine, but the card would never be touched. Raising here
+        # instead means that failure reaches the caller (obs_client.Recorder
+        # .stop()) and gets surfaced in the window via on_error, not just
+        # the log file. The most common real cause is anki_audio_field in
+        # Settings not matching the note type's actual field name exactly
+        # (case-sensitive) -- see the warning logged just above this, which
+        # names the field it looked for.
+        raise RuntimeError(
+            "Nothing to attach to Anki -- no matching fields configured for this capture. "
+            "Check the field names in Settings match your Anki note type exactly (see wink.log for details)."
+        )
 
     anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": fields_to_update})
 
