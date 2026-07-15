@@ -25,7 +25,14 @@ import shutil
 import subprocess
 import sys
 
+from PIL import Image
+
 HERE = pathlib.Path(__file__).resolve().parent
+
+try:
+    _LANCZOS = Image.Resampling.LANCZOS
+except AttributeError:  # Pillow < 9.1
+    _LANCZOS = Image.LANCZOS
 
 
 def find_ffmpeg_pair():
@@ -92,7 +99,15 @@ def build_icon():
     than the live tray icon's state-recolored build_icon_image() -- the
     exe's file icon represents the app itself, not a momentary
     connection/recording state. Best-effort -- a missing icon isn't worth
-    failing the whole build over."""
+    failing the whole build over.
+
+    Each size is resized explicitly with Lanczos resampling ourselves
+    rather than handing Pillow's ICO writer a single base image and a
+    `sizes` list -- letting it generate the smaller frames internally
+    produced visibly jagged edges at the small sizes Windows actually
+    displays (taskbar/Alt-Tab/File Explorer). Pre-resizing every frame and
+    passing them all in via `append_images` sidesteps whatever resampling
+    the ICO writer would've used on its own."""
     try:
         sys.path.insert(0, str(HERE))
         from tray import build_app_icon_image
@@ -103,7 +118,13 @@ def build_icon():
     icon_path = HERE / "build_assets" / "wink.ico"
     icon_path.parent.mkdir(parents=True, exist_ok=True)
     img = build_app_icon_image()
-    img.save(icon_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    sizes = [16, 32, 48, 64, 128, 256]
+    frames = [img.resize((s, s), _LANCZOS) for s in sizes]
+    frames[-1].save(
+        icon_path, format="ICO",
+        sizes=[(s, s) for s in sizes],
+        append_images=frames[:-1],
+    )
     return icon_path
 
 

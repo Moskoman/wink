@@ -93,8 +93,36 @@ def apply_dark_theme(root):
     style.configure("TLabelframe.Label", background=BG, foreground=FG)
 
 
+TITLEBAR_ICON_SIZE = 18
+_titlebar_icon_cache = "unset"  # sentinel distinct from None, so a failed load is only logged/retried once
+
+
+def _load_titlebar_icon():
+    """Cached small PhotoImage of Wink's logo for build_titlebar()'s icon
+    slot. Built once and reused across every titlebar in the app (main
+    window + Settings dialog) -- they're all Toplevels of the same Tk
+    interpreter, so one PhotoImage is safe to share. Returns None (and
+    the titlebar just skips the icon) if the logo asset isn't available."""
+    global _titlebar_icon_cache
+    if _titlebar_icon_cache != "unset":
+        return _titlebar_icon_cache
+    try:
+        from PIL import Image, ImageTk
+        from tray import build_app_icon_image
+        try:
+            resample = Image.Resampling.LANCZOS
+        except AttributeError:  # Pillow < 9.1
+            resample = Image.LANCZOS
+        logo = build_app_icon_image().resize((TITLEBAR_ICON_SIZE, TITLEBAR_ICON_SIZE), resample)
+        _titlebar_icon_cache = ImageTk.PhotoImage(logo)
+    except Exception as e:
+        logger.warning("Could not load titlebar icon: %s", e)
+        _titlebar_icon_cache = None
+    return _titlebar_icon_cache
+
+
 def build_titlebar(win, title_text, on_close, on_minimize=None):
-    """Draws a custom title bar strip (icon-less, just text + buttons) at
+    """Draws a custom title bar strip (Wink's logo + text + buttons) at
     the top of `win` (a Tk root or Toplevel that's already had
     overrideredirect(True) applied) and wires dragging. Returns the bar
     frame in case the caller wants it, but callers should pack their own
@@ -104,8 +132,21 @@ def build_titlebar(win, title_text, on_close, on_minimize=None):
     bar.pack(fill="x", side="top")
     bar.pack_propagate(False)
 
+    drag_widgets = [bar]
+
+    icon_photo = _load_titlebar_icon()
+    if icon_photo is not None:
+        icon_lbl = tk.Label(bar, image=icon_photo, bg=BG_TITLEBAR)
+        icon_lbl.image = icon_photo  # keep a reference -- Tk drops PhotoImages with no live ref
+        icon_lbl.pack(side="left", padx=(10, 4))
+        drag_widgets.append(icon_lbl)
+        title_pad = (0, 0)
+    else:
+        title_pad = (10, 0)
+
     title_lbl = tk.Label(bar, text=title_text, bg=BG_TITLEBAR, fg=FG, font=("Segoe UI", 9))
-    title_lbl.pack(side="left", padx=10)
+    title_lbl.pack(side="left", padx=title_pad)
+    drag_widgets.append(title_lbl)
 
     btn_frame = tk.Frame(bar, bg=BG_TITLEBAR)
     btn_frame.pack(side="right")
@@ -133,7 +174,7 @@ def build_titlebar(win, title_text, on_close, on_minimize=None):
         y = win.winfo_y() + (event.y - drag["y"])
         win.geometry(f"+{x}+{y}")
 
-    for widget in (bar, title_lbl):
+    for widget in drag_widgets:
         widget.bind("<ButtonPress-1>", start_drag)
         widget.bind("<B1-Motion>", do_drag)
 
@@ -284,6 +325,7 @@ class WinkWindow:
         apply_dark_theme(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close_button)
         self.root.bind("<Unmap>", self._on_unmap)
+        self._set_taskbar_icon()
 
         build_titlebar(self.root, f"Wink v{version}", on_close=self._on_close_button, on_minimize=self._on_minimize_button)
 
@@ -307,6 +349,25 @@ class WinkWindow:
         self.root.after(150, lambda: _fix_taskbar_visibility(self.root))
 
         self.root.after(100, self._poll_queue)
+
+    def _set_taskbar_icon(self):
+        """Sets the window's icon for the taskbar entry and Alt-Tab
+        switcher. Unset previously -- Tk fell back to its own default
+        icon there even though the tray icon and packaged .exe already
+        used Wink's real logo. Uses iconphoto() (a PhotoImage) rather
+        than iconbitmap() so this works identically in dev mode (running
+        straight from wink/assets/logo.png) and from the frozen exe,
+        without needing a prebuilt .ico on disk -- build.py's .ico is
+        only for the exe's own file icon (see build_icon() there), a
+        separate concern from what this window reports to Windows at
+        runtime. Best-effort: a missing icon isn't worth failing over."""
+        try:
+            from PIL import ImageTk
+            from tray import build_app_icon_image
+            self._taskbar_icon_photo = ImageTk.PhotoImage(build_app_icon_image())  # keep a reference -- Tk drops PhotoImages with no live ref
+            self.root.iconphoto(True, self._taskbar_icon_photo)
+        except Exception as e:
+            logger.warning("Could not set the taskbar/Alt-Tab icon: %s", e)
 
     def _build_layout(self):
         status_row = ttk.Frame(self.body)
