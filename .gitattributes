@@ -1,0 +1,9 @@
+# Git hooks (and any other shell scripts) must keep LF line endings no
+# matter what a checkout's core.autocrlf setting is -- a CRLF shebang
+# line (#!/bin/sh<CR><LF>) is a classic, silent way for a hook to break
+# on Windows ("bad interpreter" / hook that appears to just do nothing).
+# install_hooks.py also normalizes line endings itself when it installs
+# the hook, as a second line of defense, but forcing this here keeps the
+# working-tree copy correct too.
+scripts/post-commit text eol=lf
+*.sh text eol=lf
