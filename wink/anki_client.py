@@ -140,6 +140,16 @@ def send_screenshot_as_poster(cfg, image_path):
     logger.info("Screenshot set as poster: %s", filename)
 
 
+def open_note_in_anki(cfg, note_id):
+    """Opens Anki's Browse window filtered to a single note -- backs the
+    "open" shortcut on the main window's "last card" panel. Uses guiBrowse
+    rather than the newer guiEditNote action, since guiBrowse has been a
+    standard AnkiConnect action for far longer and is more broadly
+    compatible across AnkiConnect versions people might have installed."""
+    url = cfg["anki_connect_url"]
+    anki_connect(url, "guiBrowse", query=f"nid:{note_id}")
+
+
 def get_last_card_summary(cfg):
     """Returns {"word", "note_id", "deck", "model", "poster_bytes"} for the
     most recently modified note within the configured lookback window --

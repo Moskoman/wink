@@ -271,6 +271,7 @@ class WinkWindow:
         self.on_settings_saved = lambda new_cfg: None  # wired by wink.py after Recorder exists
         self._queue = queue.Queue()
         self._poster_photo = None  # keep a reference -- Tk drops PhotoImages with no live ref
+        self.last_note_id = None  # set by set_last_card() -- backs the "open in Anki" shortcut
 
         self.root = tk.Tk()
         self.root.overrideredirect(True)
@@ -362,6 +363,12 @@ class WinkWindow:
         refresh_lbl.bind("<Enter>", lambda _e: refresh_lbl.config(fg=ACCENT))
         refresh_lbl.bind("<Leave>", lambda _e: refresh_lbl.config(fg=FG_MUTED))
 
+        open_lbl = tk.Label(info_row, text="↗", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 14), cursor="hand2")
+        open_lbl.pack(side="right", anchor="e", padx=(0, 6))
+        open_lbl.bind("<Button-1>", lambda _e: self._open_last_card_in_anki())
+        open_lbl.bind("<Enter>", lambda _e: open_lbl.config(fg=ACCENT))
+        open_lbl.bind("<Leave>", lambda _e: open_lbl.config(fg=FG_MUTED))
+
     def _set_poster_placeholder(self):
         self._poster_photo = None
         self.poster_label.config(image="", text="(no poster yet)", fg=FG_MUTED, font=("Segoe UI", 9), width=28, height=6)
@@ -394,12 +401,14 @@ class WinkWindow:
 
     def set_last_card(self, info):
         if info is None:
+            self.last_note_id = None
             self.word_var.set("(no note found / AnkiConnect unreachable -- see log)")
             self.deck_var.set("Deck: --")
             self.type_var.set("Type: --")
             self.id_var.set("ID: --")
             self._set_poster_placeholder()
             return
+        self.last_note_id = info["note_id"]
         self.word_var.set(info["word"])
         self.deck_var.set(f"Deck: {info['deck']}")
         self.type_var.set(f"Type: {info['model']}")
@@ -408,6 +417,21 @@ class WinkWindow:
             self._set_poster_image(info["poster_bytes"])
         else:
             self._set_poster_placeholder()
+
+    def _open_last_card_in_anki(self):
+        """Opens the last-modified note in Anki's own Browse window --
+        AnkiConnect's guiBrowse is a network call, so run it off the Tk
+        thread like every other AnkiConnect call here."""
+        if self.last_note_id is None:
+            logger.info("Open-in-Anki clicked, but there's no last card to open yet.")
+            return
+        note_id = self.last_note_id
+        def worker():
+            try:
+                anki_client.open_note_in_anki(self.cfg, note_id)
+            except Exception as e:
+                logger.warning("Could not open note %s in Anki: %s", note_id, e)
+        threading.Thread(target=worker, daemon=True).start()
 
     # -- thread-safe entry points (call from any thread) --------------------
 
@@ -523,10 +547,17 @@ class ShortcutCapture:
         "Alt_L": "alt", "Alt_R": "alt",
     }
 
-    def __init__(self, parent, hk):
+    def __init__(self, parent, hk, on_activity=None):
         self.value = dict(hk)
         self._listening = False
         self._held = set()
+        # Called with (is_press, keysym) on every KeyPress/KeyRelease this
+        # widget sees, regardless of listening state -- lets a tester dot
+        # elsewhere in the dialog track "is this combo currently held"
+        # even when this widget (not the dialog itself) is the one
+        # actually receiving the raw key events. See SettingsDialog's
+        # _on_tester_keyevent.
+        self._on_activity = on_activity or (lambda is_press, keysym: None)
 
         self.widget = tk.Label(
             parent, bg=BG_INPUT, fg=FG, font=("Segoe UI", 9),
@@ -579,6 +610,7 @@ class ShortcutCapture:
         self._render_listening()
 
     def _on_key_press(self, event):
+        self._on_activity(True, event.keysym)
         if not self._listening:
             return "break"
         keysym = event.keysym
@@ -606,7 +638,8 @@ class ShortcutCapture:
         self._render_idle()
         return "break"
 
-    def _on_key_release(self, _event):
+    def _on_key_release(self, event):
+        self._on_activity(False, event.keysym)
         # Deliberately not removing from self._held on release -- capture
         # is meant to read as "hold these, then tap the key", and the
         # live "Ctrl+Shift+" display should stay put while the user is
@@ -621,6 +654,28 @@ class ShortcutCapture:
             self._render_idle()
 
 
+class TesterDot:
+    """Small circular indicator beside a shortcut field -- gray at rest,
+    green while the exact combo (modifiers + key) currently configured
+    in that field is actually being held down. Lets you sanity-check a
+    shortcut works (and doesn't collide with something else stealing the
+    keys) without leaving Settings or triggering a real capture."""
+
+    IDLE_COLOR = "#5a5a5a"
+    ACTIVE_COLOR = "#43a047"
+
+    def __init__(self, parent, size=14):
+        self.canvas = tk.Canvas(parent, width=size, height=size, highlightthickness=0, bg=BG)
+        pad = 2
+        self._oval = self.canvas.create_oval(pad, pad, size - pad, size - pad, fill=self.IDLE_COLOR, outline="")
+
+    def pack(self, **kwargs):
+        self.canvas.pack(**kwargs)
+
+    def set_active(self, active):
+        self.canvas.itemconfig(self._oval, fill=self.ACTIVE_COLOR if active else self.IDLE_COLOR)
+
+
 class SettingsDialog(tk.Toplevel):
     """OBS connection (with a "Detect from OBS" shortcut), all three
     hotkeys, and Anki fields -- everything that used to require
@@ -633,6 +688,14 @@ class SettingsDialog(tk.Toplevel):
         self.cfg = cfg
         self.on_save = on_save
 
+        # Shared state for the tester dots -- one set of "what's currently
+        # held" tracked centrally rather than per-field, since key events
+        # only ever reach whichever single widget currently has Tk focus.
+        # See _on_tester_keyevent.
+        self._testers = []  # [(ShortcutCapture, TesterDot), ...]
+        self._tester_held_mods = set()
+        self._tester_held_key = None
+
         self.configure(bg=BG)
         self.overrideredirect(True)
         self.transient(parent)
@@ -643,6 +706,15 @@ class SettingsDialog(tk.Toplevel):
         self.body.pack(fill="both", expand=True)
 
         self._build_form()
+
+        # Fallback path for the tester dots: fires when some OTHER widget
+        # (an Entry, a Checkbutton, or nothing in particular) has focus,
+        # since those don't swallow the event the way ShortcutCapture does
+        # (see ShortcutCapture's on_activity callback for the other half
+        # of this -- when a ShortcutCapture itself has focus, it reports
+        # activity directly instead of relying on this propagating up).
+        self.bind("<KeyPress>", lambda e: self._on_tester_keyevent(True, e.keysym), add="+")
+        self.bind("<KeyRelease>", lambda e: self._on_tester_keyevent(False, e.keysym), add="+")
 
         self.update_idletasks()
         self.geometry(f"420x{self.winfo_reqheight()}")
@@ -704,9 +776,45 @@ class SettingsDialog(tk.Toplevel):
         row = ttk.Frame(self.body)
         row.pack(fill="x", padx=16, pady=3)
         ttk.Label(row, text=label, width=16).pack(side="left")
-        capture = ShortcutCapture(row, hk)
+        capture = ShortcutCapture(row, hk, on_activity=self._on_tester_keyevent)
         capture.pack(side="left", fill="x", expand=True)
+        dot = TesterDot(row)
+        dot.pack(side="left", padx=(8, 0))
+        self._testers.append((capture, dot))
         return capture
+
+    def _on_tester_keyevent(self, is_press, keysym):
+        """Feeds the tester dots -- called both from ShortcutCapture's
+        on_activity callback (when a shortcut field itself has focus) and
+        from this dialog's own KeyPress/KeyRelease bindings (fallback for
+        when focus is elsewhere). Tracks currently-held modifiers and the
+        currently-held non-modifier key, then lights up any dot whose
+        field's current combo matches exactly."""
+        mod = ShortcutCapture.MODIFIER_KEYSYMS.get(keysym)
+        if mod:
+            if is_press:
+                self._tester_held_mods.add(mod)
+            else:
+                self._tester_held_mods.discard(mod)
+        else:
+            key = keysym.lower()
+            if is_press:
+                self._tester_held_key = key
+            elif self._tester_held_key == key:
+                self._tester_held_key = None
+        self._refresh_testers()
+
+    def _refresh_testers(self):
+        for capture, dot in self._testers:
+            hk = capture.get()
+            match = (
+                hk.get("key") is not None
+                and hk.get("key") == self._tester_held_key
+                and bool(hk.get("ctrl")) == ("ctrl" in self._tester_held_mods)
+                and bool(hk.get("alt")) == ("alt" in self._tester_held_mods)
+                and bool(hk.get("shift")) == ("shift" in self._tester_held_mods)
+            )
+            dot.set_active(match)
 
     def _build_form(self):
         cfg = self.cfg
