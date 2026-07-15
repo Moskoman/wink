@@ -5,6 +5,10 @@ Loads (and creates, on first run) config.json, and saves it back out when
 edited from the in-app settings screen. No longer exits on a missing
 config -- Wink is a windowed/tray app now, so first-run just means
 starting up "disconnected" with a freshly-written default config.json.
+
+Schema note: versions before 0.204 stored a single "hotkey" key (used for
+video capture only). That's migrated automatically into "hotkey_video" on
+load, and the old key is dropped the next time the config is saved.
 """
 
 import json
@@ -21,10 +25,13 @@ DEFAULT_CONFIG = {
     "obs_host": "localhost",
     "obs_port": 4455,
     "obs_password": "",
-    "hotkey": {"ctrl": True, "shift": True, "alt": False, "key": "x"},
+    "hotkey_video": {"ctrl": True, "shift": True, "alt": False, "key": "x"},
+    "hotkey_audio": {"ctrl": True, "shift": True, "alt": False, "key": "a"},
+    "hotkey_screenshot": {"ctrl": True, "shift": True, "alt": False, "key": "s"},
     "max_record_seconds": 60,
     "anki_field": "Video",
     "anki_poster_field": "VideoPoster",
+    "anki_audio_field": "Audio",
     "lookback_days": 2,
     "anki_connect_url": "http://127.0.0.1:8765",
 }
@@ -33,6 +40,10 @@ DEFAULT_CONFIG = {
 # the Tk thread, while nothing else currently writes it, but this keeps
 # load/save atomic with respect to each other if that ever changes.
 _lock = threading.Lock()
+
+
+def _merge_hotkey(default, saved):
+    return {**default, **(saved or {})}
 
 
 def load_config():
@@ -44,7 +55,17 @@ def load_config():
 
         cfg = json.loads(CONFIG_PATH.read_text())
         merged = {**DEFAULT_CONFIG, **cfg}
-        merged["hotkey"] = {**DEFAULT_CONFIG["hotkey"], **cfg.get("hotkey", {})}
+
+        # Migrate the pre-0.204 single "hotkey" key (video only) if present
+        # and the new key hasn't already been saved over it.
+        if "hotkey" in cfg and "hotkey_video" not in cfg:
+            merged["hotkey_video"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_video"], cfg["hotkey"])
+        else:
+            merged["hotkey_video"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_video"], cfg.get("hotkey_video"))
+        merged["hotkey_audio"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_audio"], cfg.get("hotkey_audio"))
+        merged["hotkey_screenshot"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_screenshot"], cfg.get("hotkey_screenshot"))
+        merged.pop("hotkey", None)  # fully migrated -- don't write the old key back out
+
         merged["_first_run"] = first_run
         return merged
 

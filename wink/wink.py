@@ -2,30 +2,39 @@
 """
 wink.py
 
-Wink -- push-to-talk video capture via OBS -> Anki.
+Wink -- push-to-talk video/audio/screenshot capture via OBS -> Anki.
 
-Hold a global hotkey to start an OBS recording, release to stop it, then the
-resulting clip is pushed into Anki (via AnkiConnect) as a [sound:...] tag on
-the most recently modified note.
+Three independent global hotkeys:
+  - Video:      hold to record, release to send. Attaches video + poster
+                (+ audio, if an audio field is configured) to the most
+                recently modified note.
+  - Audio:      hold to record (same OBS recording mechanism as video),
+                release to send -- but only the extracted audio is
+                attached; no video/poster.
+  - Screenshot: press once, instantly. Grabs a screenshot straight from
+                OBS's current program scene (no recording involved) and
+                sets it as the new poster on the most recently modified
+                note, replacing whatever was there.
 
-Why this exists: some sites (DRM-protected streams like Crunchyroll) block
+Video and audio share one OBS recording (OBS only has one recording
+output), so they can't run concurrently -- see obs_client.Recorder's
+active_mode tracking. Screenshot doesn't touch recording state at all, so
+it works even mid-capture.
+
+Why OBS at all: some sites (DRM-protected streams like Crunchyroll) block
 in-browser frame capture at the GPU level. OBS's window/screen capture can
-still see real frames there (typically once hardware acceleration is turned
-off in the browser), and a global OS-level hotkey can't be stolen by a page's
-own JavaScript the way an in-page listener can.
-
-OBS can be left recording in any format (e.g. MKV, if other tooling depends
-on that) -- this script converts a copy to WebM (VP9/Opus) via ffmpeg before
-sending it to Anki, and never touches the original recording.
+still see real frames there (typically once hardware acceleration is
+turned off in the browser), and a global OS-level hotkey can't be stolen
+by a page's own JavaScript the way an in-page listener can.
 
 Runs windowed: a dark-themed status window opens on launch, with a system
 tray icon alongside it for live status and quick access. Closing or
 minimizing the window sends Wink to the tray instead of exiting -- use the
 tray menu to reopen it or quit for real. Settings (OBS connection, Anki
-fields, hotkey) are editable from the window itself now -- no more hand-
-editing config.json for day-to-day changes. This module just wires the
-pieces together; see config.py, obs_client.py, media.py, anki_client.py,
-tray.py and window.py for the actual logic.
+fields, all three hotkeys) are editable from the window itself -- no more
+hand-editing config.json for day-to-day changes. This module just wires
+the pieces together; see config.py, obs_client.py, media.py,
+anki_client.py, tray.py and window.py for the actual logic.
 
 Setup: see README.md in this folder.
 """
@@ -43,9 +52,23 @@ from window import WinkWindow
 
 # Bump the last number (x.yyy) any time this script changes, so the version
 # shown in the window/tray always tells you exactly what's running.
-__version__ = "0.203"
+__version__ = "0.204"
 
 _hotkey_lock = threading.Lock()
+
+
+def _combo_label(hk):
+    return "+".join(
+        filter(
+            None,
+            [
+                "Ctrl" if hk["ctrl"] else "",
+                "Alt" if hk["alt"] else "",
+                "Shift" if hk["shift"] else "",
+                hk["key"].upper(),
+            ],
+        )
+    )
 
 
 def main():
@@ -74,56 +97,80 @@ def main():
     recorder.on_state_change = broadcast_state
     broadcast_state("idle" if recorder.connected else "disconnected")
 
-    def register_hotkey(cfg):
-        """(Re)registers the global hold-to-record hotkey. Safe to call
-        again after config changes -- unhooks everything first, since the
+    def register_hotkeys(cfg):
+        """(Re)registers all three global hotkeys. Safe to call again
+        after config changes -- unhooks everything first, since the
         `keyboard` library doesn't give us a clean single-hotkey swap and
-        Wink is the only thing in this process using global hooks anyway."""
+        Wink is the only thing in this process using global hooks anyway.
+
+        start()/stop() run on background threads rather than directly in
+        the keyboard hook callback -- stop() can take a few seconds
+        (ffmpeg encoding), and blocking the hook thread for that long
+        would delay every other hotkey, including the screenshot one,
+        which is specifically meant to still work while a capture is
+        being processed."""
         with _hotkey_lock:
             keyboard.unhook_all()
-            hk = cfg["hotkey"]
 
-            def modifiers_held():
+            def bind_recording_hotkey(mode, hk):
+                def modifiers_held():
+                    return (
+                        keyboard.is_pressed("ctrl") == hk["ctrl"]
+                        and keyboard.is_pressed("alt") == hk["alt"]
+                        and keyboard.is_pressed("shift") == hk["shift"]
+                    )
+
+                def on_press(_event):
+                    if modifiers_held():
+                        threading.Thread(target=recorder.start, kwargs={"mode": mode}, daemon=True).start()
+
+                def on_release(_event):
+                    threading.Thread(target=recorder.stop, kwargs={"mode": mode}, daemon=True).start()
+
+                keyboard.on_press_key(hk["key"], on_press, suppress=False)
+                keyboard.on_release_key(hk["key"], on_release, suppress=False)
+                logger.info("%s hotkey armed: hold %s to record.", mode.capitalize(), _combo_label(hk))
+
+            bind_recording_hotkey("video", cfg["hotkey_video"])
+            bind_recording_hotkey("audio", cfg["hotkey_audio"])
+
+            # Screenshot is instant, not hold-to-record -- debounced against
+            # OS key-repeat so holding the key down doesn't fire it
+            # repeatedly, only the first physical press does.
+            shk = cfg["hotkey_screenshot"]
+            screenshot_state = {"down": False}
+
+            def shot_modifiers_held():
                 return (
-                    keyboard.is_pressed("ctrl") == hk["ctrl"]
-                    and keyboard.is_pressed("alt") == hk["alt"]
-                    and keyboard.is_pressed("shift") == hk["shift"]
+                    keyboard.is_pressed("ctrl") == shk["ctrl"]
+                    and keyboard.is_pressed("alt") == shk["alt"]
+                    and keyboard.is_pressed("shift") == shk["shift"]
                 )
 
-            def on_key_press(_event):
-                if modifiers_held():
-                    recorder.start()
+            def on_shot_press(_event):
+                if screenshot_state["down"] or not shot_modifiers_held():
+                    return
+                screenshot_state["down"] = True
+                threading.Thread(target=recorder.capture_screenshot, daemon=True).start()
 
-            def on_key_release(_event):
-                recorder.stop()
+            def on_shot_release(_event):
+                screenshot_state["down"] = False
 
-            keyboard.on_press_key(hk["key"], on_key_press, suppress=False)
-            keyboard.on_release_key(hk["key"], on_key_release, suppress=False)
-
-            combo_label = "+".join(
-                filter(
-                    None,
-                    [
-                        "Ctrl" if hk["ctrl"] else "",
-                        "Alt" if hk["alt"] else "",
-                        "Shift" if hk["shift"] else "",
-                        hk["key"].upper(),
-                    ],
-                )
-            )
-            logger.info("Hotkey armed: hold %s to record, release to stop and send to Anki.", combo_label)
+            keyboard.on_press_key(shk["key"], on_shot_press, suppress=False)
+            keyboard.on_release_key(shk["key"], on_shot_release, suppress=False)
+            logger.info("Screenshot hotkey armed: press %s to capture.", _combo_label(shk))
 
     def handle_settings_saved(new_cfg):
         logger.info("Settings saved from the window -- applying changes.")
         config.save_config(new_cfg)
         recorder.cfg = new_cfg
-        register_hotkey(new_cfg)
+        register_hotkeys(new_cfg)
         recorder.connect()
         window.refresh_last_card(new_cfg)
 
     window.on_settings_saved = handle_settings_saved
 
-    register_hotkey(cfg)
+    register_hotkeys(cfg)
     window.refresh_last_card(cfg)
 
     tray_thread = threading.Thread(target=tray_icon.run, daemon=True)

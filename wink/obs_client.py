@@ -1,17 +1,33 @@
 """
 obs_client.py
 
-Wraps the OBS WebSocket connection and start/stop recording, then hands the
-finished clip off to media.py (conversion + thumbnail) and anki_client.py
-(upload). connect() is retryable -- used both at startup and from the
-tray's "Restart OBS Connection" menu item, since Wink now starts up (with a
-window and tray icon) even if OBS isn't reachable yet, rather than exiting.
+Wraps the OBS WebSocket connection. Two things happen here:
+
+1. Recording (video hotkey + audio hotkey) -- both drive the exact same
+   OBS recording (start_record/stop_record); the only difference is what
+   Recorder.stop() does with the result afterward, tracked via
+   self.active_mode ("video" or "audio"), set by whichever hotkey's
+   start() call actually began the recording. Since OBS only has one
+   recording output, the two hotkeys can't run concurrently -- start()
+   just no-ops (logged) if a recording from the other mode is already in
+   progress, and stop() only acts if the mode releasing it matches the
+   mode that started it, so one hotkey's release can never cut off a
+   recording the other hotkey started.
+
+2. Screenshots (screenshot hotkey) -- capture_screenshot() doesn't touch
+   the recording state at all; it's a single instant GetSourceScreenshot
+   request against whatever OBS's current program scene is, so it works
+   even mid-recording.
+
+connect() is retryable -- used both at startup and from Settings (Detect
+from OBS / Save), since Wink now starts up (with a window and tray icon)
+even if OBS isn't reachable yet, rather than exiting.
 
 on_state_change(state) is called with one of "disconnected", "idle",
 "recording", "processing" -- the window and tray icon both subscribe to
 this to reflect live status without polling. on_card_sent() is called
-(with no arguments) right after a clip is successfully attached to a
-note, so the window can refresh its "last card" panel.
+(with no arguments) after any successful attach (video/audio capture or
+screenshot), so the window can refresh its "last card" panel.
 """
 
 import logging
@@ -33,6 +49,7 @@ class Recorder:
         self.cfg = cfg
         self.client = None
         self.is_recording = False
+        self.active_mode = None  # "video" or "audio" -- which hotkey started the current recording
         self.connected = False
         self.safety_timer = None
         self.lock = threading.Lock()
@@ -58,14 +75,14 @@ class Recorder:
             logger.error("Could not connect to OBS at %s:%s -- %s", cfg["obs_host"], cfg["obs_port"], e)
             logger.error(
                 "Make sure OBS is running and Tools > WebSocket Server Settings has the server enabled, "
-                "and that obs_password in config.json matches."
+                "and that obs_password in Settings matches."
             )
             self.client = None
             self.connected = False
         self.on_state_change("idle" if self.connected else "disconnected")
         return self.connected
 
-    def start(self):
+    def start(self, mode="video"):
         with self.lock:
             if not self.connected or self.client is None:
                 logger.warning(
@@ -73,6 +90,7 @@ class Recorder:
                 )
                 return
             if self.is_recording:
+                logger.info("Already recording (mode=%s) -- ignoring the %s hotkey.", self.active_mode, mode)
                 return
             try:
                 self.client.start_record()
@@ -80,7 +98,8 @@ class Recorder:
                 logger.error("Failed to start OBS recording: %s", e)
                 return
             self.is_recording = True
-            logger.info("Recording started...")
+            self.active_mode = mode
+            logger.info("Recording started (mode=%s)...", mode)
             self.on_state_change("recording")
             self.safety_timer = threading.Timer(self.cfg["max_record_seconds"], self._safety_stop)
             self.safety_timer.daemon = True
@@ -88,13 +107,22 @@ class Recorder:
 
     def _safety_stop(self):
         logger.warning("Hit max recording length (%ss), stopping automatically.", self.cfg["max_record_seconds"])
-        self.stop()
+        self.stop(mode=self.active_mode)
 
-    def stop(self):
+    def stop(self, mode=None):
+        """Stops the current recording -- but only if `mode` matches
+        whichever mode actually started it (or mode is None, e.g. the
+        safety timer). This is what stops the audio hotkey's release from
+        cutting off a recording the video hotkey started, and vice versa."""
         with self.lock:
             if not self.is_recording:
                 return
+            if mode is not None and mode != self.active_mode:
+                return
+
             self.is_recording = False
+            active_mode = self.active_mode
+            self.active_mode = None
             if self.safety_timer:
                 self.safety_timer.cancel()
             try:
@@ -105,7 +133,7 @@ class Recorder:
                 return
 
             output_path = getattr(resp, "output_path", None)
-            logger.info("Recording stopped. Output: %s", output_path)
+            logger.info("Recording stopped (mode=%s). Output: %s", active_mode, output_path)
             if not output_path:
                 logger.error("Unexpected StopRecord response shape, could not find output path: %s", vars(resp))
                 self.on_state_change("idle")
@@ -125,21 +153,80 @@ class Recorder:
 
             tmp_dir = tempfile.mkdtemp(prefix="wink_")
             try:
-                logger.info("Preparing a copy for Anki (your original recording is left untouched)...")
-                send_path = media.prepare_for_anki(output_path, tmp_dir)
+                if active_mode == "audio":
+                    # Audio-only: skip the WebM conversion and poster
+                    # extraction entirely -- faster, and there's nothing to
+                    # attach them to anyway.
+                    audio_path = media.extract_audio(output_path, tmp_dir)
+                    anki_client.send_capture_to_anki(self.cfg, audio_path=audio_path)
+                else:
+                    send_path = media.prepare_for_anki(output_path, tmp_dir)
 
-                # Extract the thumbnail from the original recording (any
-                # container ffmpeg can read works fine for a single frame
-                # grab), not the possibly-converted copy -- no need to wait
-                # on the conversion step just to get a poster image.
-                thumb_path = media.extract_thumbnail(output_path, tmp_dir)
+                    # Extract the thumbnail from the original recording (any
+                    # container ffmpeg can read works fine for a single frame
+                    # grab), not the possibly-converted copy -- no need to wait
+                    # on the conversion step just to get a poster image.
+                    thumb_path = media.extract_thumbnail(output_path, tmp_dir)
 
-                anki_client.send_clip_to_anki(self.cfg, send_path, thumb_path)
+                    audio_path = None
+                    if (self.cfg.get("anki_audio_field") or "").strip():
+                        audio_path = media.extract_audio(output_path, tmp_dir)
+
+                    anki_client.send_capture_to_anki(
+                        self.cfg, video_path=send_path, thumb_path=thumb_path, audio_path=audio_path
+                    )
                 self.on_card_sent()
             except Exception as e:
-                logger.error("Failed to prepare/send clip to Anki: %s", e)
+                logger.error("Failed to prepare/send capture to Anki: %s", e)
                 logger.error("(temp files, if any, left at %s in case you want to inspect them)", tmp_dir)
                 self.on_state_change("idle")
                 return
             shutil.rmtree(tmp_dir, ignore_errors=True)
             self.on_state_change("idle")
+
+    def capture_screenshot(self):
+        """Instant screenshot via OBS's GetSourceScreenshot against the
+        current program scene -- doesn't touch the recording state at all,
+        so it works even mid-recording (and can't conflict with the
+        video/audio hotkeys the way they can with each other). Becomes the
+        new poster on the most recently modified note.
+
+        Uses ReqClient.send(..., raw=True) with hand-built payloads rather
+        than obsws_python's auto-generated typed methods, matching the
+        OBS WebSocket v5 protocol's own field names directly (verified
+        against obsws_python's source: GetCurrentProgramScene ->
+        currentProgramSceneName, GetSourceScreenshot -> imageData). PNG is
+        requested from OBS (safest universally-supported format) and
+        normalized to JPEG by media.save_screenshot_data_url()."""
+        if not self.connected or self.client is None:
+            logger.warning("Screenshot hotkey pressed, but not connected to OBS.")
+            return
+
+        try:
+            scene_resp = self.client.send("GetCurrentProgramScene", raw=True)
+            scene_name = scene_resp.get("currentProgramSceneName")
+            if not scene_name:
+                raise RuntimeError(f"Unexpected GetCurrentProgramScene response: {scene_resp}")
+
+            shot_resp = self.client.send(
+                "GetSourceScreenshot",
+                {"sourceName": scene_name, "imageFormat": "png", "imageCompressionQuality": 90},
+                raw=True,
+            )
+            data_url = shot_resp.get("imageData")
+            if not data_url:
+                raise RuntimeError(f"Unexpected GetSourceScreenshot response: {shot_resp}")
+        except Exception as e:
+            logger.error("Failed to grab screenshot from OBS: %s", e)
+            return
+
+        tmp_dir = tempfile.mkdtemp(prefix="wink_shot_")
+        try:
+            image_path = media.save_screenshot_data_url(data_url, tmp_dir)
+            media.overlay_play_icon(image_path)
+            anki_client.send_screenshot_as_poster(self.cfg, image_path)
+            self.on_card_sent()
+        except Exception as e:
+            logger.error("Failed to save/send screenshot: %s", e)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
