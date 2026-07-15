@@ -46,7 +46,7 @@ logger = logging.getLogger("wink")
 
 
 class Recorder:
-    def __init__(self, cfg, on_state_change=None, on_card_sent=None, on_error=None):
+    def __init__(self, cfg, on_state_change=None, on_card_sent=None, on_error=None, on_capture_state=None):
         self.cfg = cfg
         self.client = None
         self.is_recording = False
@@ -62,6 +62,15 @@ class Recorder:
         # standalone message rather than just cycling back to "idle" as if
         # nothing happened.
         self.on_error = on_error or (lambda message: None)
+        # Called with (capture_type, state) at every phase transition of a
+        # single capture -- capture_type is "video"/"audio"/"screenshot",
+        # state is "capturing"/"processing"/"success"/"error". Feeds the
+        # per-type dot indicators in capture_overlay.CaptureOverlay; unlike
+        # on_state_change (one shared status line for the whole app) this
+        # is per capture type, so e.g. a screenshot taken mid-recording
+        # gets its own independent success/error flash without disturbing
+        # the video recording's own indicator.
+        self.on_capture_state = on_capture_state or (lambda capture_type, state: None)
         self.connect()
 
     def connect(self):
@@ -95,6 +104,7 @@ class Recorder:
                 logger.warning(
                     "Hotkey pressed, but not connected to OBS -- use 'Restart OBS Connection' from the tray menu."
                 )
+                self.on_capture_state(mode, "error")
                 return
             if self.is_recording:
                 logger.info("Already recording (mode=%s) -- ignoring the %s hotkey.", self.active_mode, mode)
@@ -103,11 +113,13 @@ class Recorder:
                 self.client.start_record()
             except Exception as e:
                 logger.error("Failed to start OBS recording: %s", e)
+                self.on_capture_state(mode, "error")
                 return
             self.is_recording = True
             self.active_mode = mode
             logger.info("Recording started (mode=%s)...", mode)
             self.on_state_change("recording")
+            self.on_capture_state(mode, "capturing")
             self.safety_timer = threading.Timer(self.cfg["max_record_seconds"], self._safety_stop)
             self.safety_timer.daemon = True
             self.safety_timer.start()
@@ -136,6 +148,7 @@ class Recorder:
                 resp = self.client.stop_record()
             except Exception as e:
                 logger.error("Failed to stop OBS recording: %s", e)
+                self.on_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
 
@@ -143,14 +156,17 @@ class Recorder:
             logger.info("Recording stopped (mode=%s). Output: %s", active_mode, output_path)
             if not output_path:
                 logger.error("Unexpected StopRecord response shape, could not find output path: %s", vars(resp))
+                self.on_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
             if not os.path.exists(output_path):
                 logger.error("Could not find the recorded file on disk -- check OBS's recording path/permissions.")
+                self.on_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
 
             self.on_state_change("processing")
+            self.on_capture_state(active_mode, "processing")
 
             # OBS's StopRecord response can arrive slightly before the file
             # is actually fully flushed to disk -- give it a moment to
@@ -203,10 +219,12 @@ class Recorder:
                         poster_path=poster_path, audio_path=audio_path,
                     )
                 self.on_card_sent()
+                self.on_capture_state(active_mode, "success")
             except Exception as e:
                 logger.error("Failed to prepare/send capture to Anki: %s", e)
                 logger.error("(temp files, if any, left at %s in case you want to inspect them)", tmp_dir)
                 self.on_error(str(e))
+                self.on_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -228,7 +246,10 @@ class Recorder:
         normalized to JPEG by media.save_screenshot_data_url()."""
         if not self.connected or self.client is None:
             logger.warning("Screenshot hotkey pressed, but not connected to OBS.")
+            self.on_capture_state("screenshot", "error")
             return
+
+        self.on_capture_state("screenshot", "capturing")
 
         try:
             scene_resp = self.client.send("GetCurrentProgramScene", raw=True)
@@ -247,7 +268,10 @@ class Recorder:
         except Exception as e:
             logger.error("Failed to grab screenshot from OBS: %s", e)
             self.on_error(str(e))
+            self.on_capture_state("screenshot", "error")
             return
+
+        self.on_capture_state("screenshot", "processing")
 
         tmp_dir = tempfile.mkdtemp(prefix="wink_shot_")
         try:
@@ -255,8 +279,10 @@ class Recorder:
             poster_path = media.make_poster_copy(plain_path, tmp_dir)
             anki_client.send_screenshot_as_poster(self.cfg, plain_path=plain_path, poster_path=poster_path)
             self.on_card_sent()
+            self.on_capture_state("screenshot", "success")
         except Exception as e:
             logger.error("Failed to save/send screenshot: %s", e)
             self.on_error(str(e))
+            self.on_capture_state("screenshot", "error")
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)

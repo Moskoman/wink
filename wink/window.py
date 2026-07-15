@@ -30,6 +30,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import anki_client
+from capture_overlay import CaptureOverlay
 
 logger = logging.getLogger("wink")
 
@@ -291,6 +292,14 @@ class WinkWindow:
 
         self._build_layout()
 
+        # Lives for the app's whole lifetime, independent of whether the
+        # main window itself is shown, minimized, or sent to the tray --
+        # capturing something while Wink is hidden away and you're
+        # watching something fullscreen is the main use case this is for.
+        # Parented to self.root purely so it gets torn down automatically
+        # when the app quits (root.destroy() destroys its children too).
+        self.capture_overlay = CaptureOverlay(self.root)
+
         # Deferred rather than called inline here -- the native HWND needs
         # the window to actually be drawn/realized first (see
         # _fix_taskbar_visibility's docstring), which a same-tick call
@@ -468,6 +477,9 @@ class WinkWindow:
     def push_error(self, message):
         self._queue.put(("error", message))
 
+    def push_capture_state(self, capture_type, state):
+        self._queue.put(("capture_state", (capture_type, state)))
+
     def request_show(self):
         self._queue.put(("show", None))
 
@@ -498,6 +510,9 @@ class WinkWindow:
                     self.set_status(payload)
                 elif kind == "error":
                     self._show_error(payload)
+                elif kind == "capture_state":
+                    capture_type, state = payload
+                    self.capture_overlay.set_state(capture_type, state)
                 elif kind == "last_card":
                     self.set_last_card(payload)
                 elif kind == "show":

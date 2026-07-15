@@ -52,7 +52,7 @@ from window import WinkWindow
 
 # Bump the last number (x.yyy) any time this script changes, so the version
 # shown in the window/tray always tells you exactly what's running.
-__version__ = "0.211"
+__version__ = "0.212"
 
 _hotkey_lock = threading.Lock()
 
@@ -88,6 +88,7 @@ def main():
         on_state_change=window.push_state,
         on_card_sent=lambda: window.refresh_last_card(recorder.cfg),
         on_error=window.push_error,
+        on_capture_state=window.push_capture_state,
     )
     tray_icon = TrayIcon(window, recorder, LOG_PATH, __version__)
 
