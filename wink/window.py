@@ -58,6 +58,9 @@ STATUS_COLOR = {
     "processing": "#f5a623",
 }
 
+ERROR_COLOR = "#e57373"
+ERROR_DISPLAY_SECONDS = 7000  # how long a capture-failed message stays on screen
+
 POSTER_MAX_SIZE = (220, 130)
 
 
@@ -272,6 +275,7 @@ class WinkWindow:
         self._queue = queue.Queue()
         self._poster_photo = None  # keep a reference -- Tk drops PhotoImages with no live ref
         self.last_note_id = None  # set by set_last_card() -- backs the "open in Anki" shortcut
+        self._last_state = "disconnected"  # what to restore the status line to once an error message clears
 
         self.root = tk.Tk()
         self.root.overrideredirect(True)
@@ -394,10 +398,28 @@ class WinkWindow:
         self.on_settings_saved(new_cfg)
 
     def set_status(self, state):
+        self._last_state = state
         text = STATUS_TEXT.get(state, state)
         color = STATUS_COLOR.get(state, "#969696")
         self.status_var.set(text)
         self.status_dot.itemconfig(self._dot, fill=color)
+
+    def _show_error(self, message):
+        """Puts a failure message on the status line (red dot) for a few
+        seconds, then restores whatever normal status was showing before
+        it. This exists because send_capture_to_anki/send_screenshot_as_poster
+        failures -- most commonly a misconfigured anki_audio_field/
+        anki_poster_field that doesn't match the note type's actual field
+        names -- used to only ever show up in wink.log: the recording/
+        screenshot itself would appear to work (OBS did its part), but
+        nothing landed on the card, with no indication in the window that
+        anything had gone wrong at all."""
+        short = (message or "").strip()
+        if len(short) > 90:
+            short = short[:87] + "..."
+        self.status_var.set(f"Failed to attach to Anki: {short}" if short else "Failed to attach to Anki")
+        self.status_dot.itemconfig(self._dot, fill=ERROR_COLOR)
+        self.root.after(ERROR_DISPLAY_SECONDS, lambda: self.set_status(self._last_state))
 
     def set_last_card(self, info):
         if info is None:
@@ -438,6 +460,9 @@ class WinkWindow:
     def push_state(self, state):
         self._queue.put(("state", state))
 
+    def push_error(self, message):
+        self._queue.put(("error", message))
+
     def request_show(self):
         self._queue.put(("show", None))
 
@@ -466,6 +491,8 @@ class WinkWindow:
                 kind, payload = self._queue.get_nowait()
                 if kind == "state":
                     self.set_status(payload)
+                elif kind == "error":
+                    self._show_error(payload)
                 elif kind == "last_card":
                     self.set_last_card(payload)
                 elif kind == "show":

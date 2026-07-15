@@ -45,7 +45,7 @@ logger = logging.getLogger("wink")
 
 
 class Recorder:
-    def __init__(self, cfg, on_state_change=None, on_card_sent=None):
+    def __init__(self, cfg, on_state_change=None, on_card_sent=None, on_error=None):
         self.cfg = cfg
         self.client = None
         self.is_recording = False
@@ -55,6 +55,12 @@ class Recorder:
         self.lock = threading.Lock()
         self.on_state_change = on_state_change or (lambda state: None)
         self.on_card_sent = on_card_sent or (lambda: None)
+        # Called with a short message when a capture reaches Anki-attach
+        # time but fails there (most commonly a misconfigured field name) --
+        # separate from on_state_change so the window can show it as a
+        # standalone message rather than just cycling back to "idle" as if
+        # nothing happened.
+        self.on_error = on_error or (lambda message: None)
         self.connect()
 
     def connect(self):
@@ -179,6 +185,7 @@ class Recorder:
             except Exception as e:
                 logger.error("Failed to prepare/send capture to Anki: %s", e)
                 logger.error("(temp files, if any, left at %s in case you want to inspect them)", tmp_dir)
+                self.on_error(str(e))
                 self.on_state_change("idle")
                 return
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -218,6 +225,7 @@ class Recorder:
                 raise RuntimeError(f"Unexpected GetSourceScreenshot response: {shot_resp}")
         except Exception as e:
             logger.error("Failed to grab screenshot from OBS: %s", e)
+            self.on_error(str(e))
             return
 
         tmp_dir = tempfile.mkdtemp(prefix="wink_shot_")
@@ -228,5 +236,6 @@ class Recorder:
             self.on_card_sent()
         except Exception as e:
             logger.error("Failed to save/send screenshot: %s", e)
+            self.on_error(str(e))
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
