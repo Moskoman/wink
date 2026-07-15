@@ -34,6 +34,8 @@ DEFAULT_CONFIG = {
     "anki_audio_field": "Audio",
     "lookback_days": 2,
     "anki_connect_url": "http://127.0.0.1:8765",
+    "close_to_tray": True,
+    "minimize_to_tray": True,
 }
 
 # Guards concurrent access to config.json -- the settings dialog saves on
