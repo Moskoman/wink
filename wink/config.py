@@ -25,6 +25,14 @@ DEFAULT_CONFIG = {
     "obs_host": "localhost",
     "obs_port": 4455,
     "obs_password": "",
+    # "own" (default -- the obs_host/obs_port/obs_password above point at
+    # a user-installed, user-managed OBS, exactly as before) or "bundle"
+    # (Wink launches and owns a portable OBS itself -- see obs_bundle.py
+    # and docs/obs_bundle_roadmap.md). No Settings UI to toggle this yet
+    # (that's a later roadmap phase); for now it's only settable by
+    # hand-editing config.json, which is enough to test the bundle
+    # lifecycle end to end ahead of that UI existing.
+    "obs_connection_mode": "own",
     "hotkey_video": {"ctrl": True, "shift": True, "alt": False, "key": "x"},
     "hotkey_audio": {"ctrl": True, "shift": True, "alt": False, "key": "a"},
     "hotkey_screenshot": {"ctrl": True, "shift": True, "alt": False, "key": "s"},

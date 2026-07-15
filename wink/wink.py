@@ -45,6 +45,7 @@ import threading
 import keyboard
 
 import config
+import obs_bundle
 from logging_setup import configure_logging, LOG_PATH
 from obs_client import Recorder
 from tray import TrayIcon
@@ -71,6 +72,40 @@ def _combo_label(hk):
     )
 
 
+def _maybe_start_bundled_obs(cfg, bundled_obs, logger):
+    """If Settings has OBS connection mode set to "bundle" (currently only
+    settable by hand-editing config.json -- the Settings UI toggle for
+    this is a later phase, see docs/obs_bundle_roadmap.md), starts a
+    Wink-managed portable OBS instance and overwrites cfg's obs_host/
+    obs_port/obs_password *in memory* with its connection details before
+    Recorder ever reads them. Deliberately does not call
+    config.save_config() with these -- they're per-session (a fresh
+    port+password every launch, see obs_bundle.BundledObs.start()), so
+    persisting them would be pointless (invalid next run) and would stomp
+    whatever the user's own "own install" fields hold if they switch
+    modes later.
+
+    If bundle mode is requested but start() fails (most likely: no
+    portable OBS downloaded yet -- Phase 3 of the roadmap isn't built, so
+    for now that means manually placing one at obs_bundle.BUNDLE_DIR),
+    cfg is left as-is and Recorder.connect() simply fails the same way it
+    would for any other bad connection details -- the right fallback
+    without any special-casing needed here."""
+    if cfg.get("obs_connection_mode") != "bundle":
+        return
+    result = bundled_obs.start()
+    if result is None:
+        logger.error(
+            "OBS connection mode is 'bundle' but the bundled OBS could not be started -- see the "
+            "warnings above. Falling back to whatever obs_host/obs_port/obs_password are currently set to."
+        )
+        return
+    host, port, password = result
+    cfg["obs_host"] = host
+    cfg["obs_port"] = port
+    cfg["obs_password"] = password
+
+
 def main():
     logger = configure_logging()
     logger.info("Wink v%s starting.", __version__)
@@ -83,6 +118,10 @@ def main():
         )
 
     window = WinkWindow(__version__, cfg)
+
+    bundled_obs = obs_bundle.BundledObs()
+    _maybe_start_bundled_obs(cfg, bundled_obs, logger)
+
     recorder = Recorder(
         cfg,
         on_state_change=window.push_state,
@@ -186,6 +225,7 @@ def main():
 
     logger.info("Shutting down.")
     tray_icon.stop()
+    bundled_obs.stop()  # no-op if bundle mode was never started
 
 
 if __name__ == "__main__":
