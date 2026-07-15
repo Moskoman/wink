@@ -7,14 +7,26 @@ being a user's own OBS install, which keeps using obs_client.py's
 existing host/port/password fields directly, completely unchanged). See
 docs/obs_bundle_roadmap.md for the full plan this is one phase of.
 
-Scope of this module: process lifecycle only -- launch, readiness,
-clean shutdown. Downloading/unpacking the portable OBS build itself is a
-separate, not-yet-built piece (roadmap Phase 3); this module just needs
-BUNDLE_DIR to already contain an unpacked portable OBS build to work
-with, so the two pieces can be built and tested independently.
-find_bundled_obs_exe() returning None is exactly that "not downloaded
-yet" state, and callers should treat it the same as "Bundle mode isn't
-available yet" rather than as an error.
+Two independent pieces live here:
+
+1. Download/unpack (Phase 3) -- fetch_latest_release_info() +
+   download_and_unpack() get OBS's official portable Windows zip from
+   GitHub (resolved against whatever the *current* latest release is at
+   call time, not a hardcoded version, so this doesn't need updating
+   every time OBS ships) and unpack it into BUNDLE_DIR.
+   start_download_in_background() wraps that for UI callers, tracking
+   progress via the shared `download_status` object rather than a
+   per-caller callback, so progress is visible correctly even if, say,
+   the Settings dialog that started the download gets closed and
+   reopened mid-download.
+
+2. Process lifecycle (Phase 4) -- launch, readiness, clean shutdown, all
+   on the BundledObs class below. This half only needs BUNDLE_DIR to
+   already contain an unpacked build; find_bundled_obs_exe() returning
+   None is exactly the "not downloaded yet" state, and callers should
+   treat it the same as "Bundle mode isn't available yet" rather than as
+   an error -- which is what keeps these two pieces independently
+   buildable and testable.
 
 Lifecycle model: one bundled OBS process per Wink run, fully owned by
 Wink. start() always launches a fresh instance (after cleaning up any
@@ -37,11 +49,16 @@ Wink's own window) is a reasonable follow-up, not attempted here.
 import ctypes
 import json
 import logging
+import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
+import urllib.request
+import zipfile
 
 from paths import get_app_dir
 
@@ -54,14 +71,24 @@ READY_TIMEOUT_SECONDS = 20
 POLL_INTERVAL_SECONDS = 0.5
 STOP_GRACE_SECONDS = 5
 
+GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/obsproject/obs-studio/releases/latest"
+# Matches OBS's own portable-zip naming convention, e.g.
+# "OBS-Studio-32.1.2-Windows-x64.zip" -- deliberately excludes the
+# installer .exe and any other platform's assets that ship in the same
+# release.
+_WINDOWS_ZIP_ASSET_PATTERN = re.compile(r"^OBS-Studio-.*-Windows-x64\.zip$")
+DOWNLOAD_CHUNK_BYTES = 262144  # 256KB
+
 
 def find_bundled_obs_exe():
     """Locates obs64.exe inside BUNDLE_DIR. Searches a few plausible
-    depths rather than assuming one exact fixed path, since the official
-    portable zip's precise top-level layout (unpacks flat, or inside one
-    wrapping folder) is decided by however Phase 3's download/unzip step
-    ends up placing files -- not pinned down yet. Returns None if
-    BUNDLE_DIR doesn't exist yet or no obs64.exe is found under it."""
+    depths rather than assuming one exact fixed path, since OBS's own
+    portable zip has changed its top-level layout across releases before
+    (flat vs. wrapped in one folder) -- checking a few shapes here is
+    cheap insurance against a future release doing that again. Returns
+    None if BUNDLE_DIR doesn't exist yet or no obs64.exe is found under
+    it -- callers should treat that as "not downloaded yet", not an
+    error (see download_and_unpack())."""
     if not BUNDLE_DIR.exists():
         return None
     for pattern in ("bin/64bit/obs64.exe", "*/bin/64bit/obs64.exe", "obs64.exe", "*/obs64.exe"):
@@ -69,6 +96,143 @@ def find_bundled_obs_exe():
         if matches:
             return matches[0]
     return None
+
+
+def _find_windows_zip_asset(release_json):
+    for asset in release_json.get("assets", []):
+        if _WINDOWS_ZIP_ASSET_PATTERN.match(asset.get("name", "")):
+            return asset
+    return None
+
+
+def fetch_latest_release_info():
+    """Queries GitHub's API for OBS Studio's latest release and returns
+    (download_url, size_bytes, version_tag) for the Windows portable zip
+    asset. Raises on any failure (network, unexpected API shape, no
+    matching asset in the release) -- callers should catch and surface a
+    friendly message rather than let this propagate to the UI raw."""
+    req = urllib.request.Request(
+        GITHUB_LATEST_RELEASE_API,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "Wink"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    asset = _find_windows_zip_asset(data)
+    if asset is None:
+        raise RuntimeError("Could not find a Windows portable zip in OBS's latest GitHub release.")
+    return asset["browser_download_url"], asset.get("size", 0), data.get("tag_name", "unknown")
+
+
+def download_and_unpack(progress_callback=None):
+    """Downloads OBS's official portable Windows zip and unpacks it into
+    BUNDLE_DIR. progress_callback, if given, is called with
+    (bytes_downloaded, total_bytes) periodically while downloading, and
+    with (None, None) once unpacking starts (a zip's uncompressed size
+    isn't known upfront without a second pass, so that step is reported
+    as indeterminate rather than faked). A broken progress_callback
+    doesn't abort the download -- exceptions from it are swallowed.
+
+    Safe to call again if BUNDLE_DIR already has something in it (a
+    previous partial/failed attempt, or a re-download request) -- wipes
+    it and starts fresh rather than trying to verify or resume a partial
+    extraction, which would be far more code for a rare case only
+    ever hit by a broken prior attempt."""
+
+    def _report(downloaded, total):
+        if progress_callback is None:
+            return
+        try:
+            progress_callback(downloaded, total)
+        except Exception:
+            pass
+
+    url, size_hint, version = fetch_latest_release_info()
+    logger.info("Downloading bundled OBS %s from %s (~%s bytes)...", version, url, size_hint)
+
+    BUNDLE_DIR.parent.mkdir(parents=True, exist_ok=True)
+    if BUNDLE_DIR.exists():
+        shutil.rmtree(BUNDLE_DIR)
+    BUNDLE_DIR.mkdir(parents=True)
+
+    tmp_zip = BUNDLE_DIR.parent / "obs_bundle_download.zip.tmp"
+    req = urllib.request.Request(url, headers={"User-Agent": "Wink"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp, open(tmp_zip, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or size_hint) or None
+            downloaded = 0
+            _report(0, total)
+            while True:
+                chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                out.write(chunk)
+                downloaded += len(chunk)
+                _report(downloaded, total)
+
+        _report(None, None)  # "now unpacking" -- indeterminate
+        logger.info("Download complete (%s bytes) -- unpacking...", downloaded)
+        with zipfile.ZipFile(tmp_zip) as zf:
+            zf.extractall(BUNDLE_DIR)
+    finally:
+        tmp_zip.unlink(missing_ok=True)
+
+    exe = find_bundled_obs_exe()
+    if exe is None:
+        raise RuntimeError(f"Downloaded and unpacked OBS, but couldn't find obs64.exe anywhere under {BUNDLE_DIR} afterward.")
+    logger.info("Bundled OBS ready at %s.", exe)
+    return exe
+
+
+class DownloadStatus:
+    """Shared, module-level download state -- deliberately not tied to
+    any particular Settings dialog instance, so a download that's
+    started, then left running while the dialog that started it is
+    closed and possibly reopened, is still reflected correctly rather
+    than losing progress the moment that one dialog instance goes away."""
+
+    def __init__(self):
+        self.state = "idle"  # idle | downloading | unpacking | done | error
+        self.progress = None  # 0.0-1.0, or None while indeterminate
+        self.error = None
+
+    def reset(self):
+        self.state = "idle"
+        self.progress = None
+        self.error = None
+
+
+download_status = DownloadStatus()
+
+
+def start_download_in_background():
+    """Kicks off download_and_unpack() on a daemon thread, updating the
+    shared `download_status` as it goes. Safe to call while a download
+    is already in progress -- no-ops rather than starting a second
+    concurrent download that would race the first one over BUNDLE_DIR."""
+    if download_status.state in ("downloading", "unpacking"):
+        return
+    download_status.reset()
+    download_status.state = "downloading"
+
+    def _progress(downloaded, total):
+        if downloaded is None:
+            download_status.state = "unpacking"
+            download_status.progress = None
+        else:
+            download_status.state = "downloading"
+            download_status.progress = (downloaded / total) if total else None
+
+    def _run():
+        try:
+            download_and_unpack(progress_callback=_progress)
+            download_status.state = "done"
+            download_status.progress = 1.0
+        except Exception as e:
+            logger.error("Bundled OBS download failed: %s", e)
+            download_status.state = "error"
+            download_status.error = str(e)
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def _generate_password():
@@ -199,7 +363,7 @@ class BundledObs:
 
         exe = find_bundled_obs_exe()
         if exe is None:
-            logger.warning("Bundled OBS not found under %s -- has it been downloaded yet? (see roadmap Phase 3)", BUNDLE_DIR)
+            logger.warning("Bundled OBS not found under %s -- has it been downloaded yet? (see download_and_unpack())", BUNDLE_DIR)
             return None
 
         self._cleanup_stale_instance()
