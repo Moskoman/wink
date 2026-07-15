@@ -9,8 +9,10 @@ Windows, where the tray backend doesn't require the main thread the way
 macOS's does.
 """
 
+import colorsys
 import logging
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -27,18 +29,101 @@ STATE_COLORS = {
 }
 
 
+def _resource_base_dir():
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return pathlib.Path(sys._MEIPASS)
+    return pathlib.Path(__file__).resolve().parent
+
+
+# Wink's real logo (a solid-color circle, a lighter inner circle of the
+# same hue, and a white "wink" mark) -- same _resource_base_dir pattern
+# capture_overlay.py uses for its GIF assets, so this resolves correctly
+# both in dev mode and from a frozen exe. build.py bundles wink/assets/
+# in via --add-data whenever it exists, so this ships with dist/Wink.exe
+# automatically.
+LOGO_PATH = _resource_base_dir() / "assets" / "logo.png"
+_logo_cache = "unset"  # sentinel distinct from None, so a genuine "missing" result is only logged once
+
+
+def _load_logo():
+    global _logo_cache
+    if _logo_cache != "unset":
+        return _logo_cache
+    img = None
+    if LOGO_PATH.exists():
+        try:
+            img = Image.open(LOGO_PATH).convert("RGBA")
+        except Exception as e:
+            logger.warning("Could not load Wink's logo at %s: %s", LOGO_PATH, e)
+            img = None
+    _logo_cache = img
+    return img
+
+
+def _recolor_logo(logo, target_rgb):
+    """Retints `logo` to `target_rgb`: every pixel's hue is replaced with
+    the target's hue, and saturation is rescaled so the logo's peak
+    saturation lands on the target's saturation (value is left alone).
+    Rescaling saturation, not just swapping hue, matters for the grey
+    "disconnected" state specifically -- grey is achromatic (R=G=B), so
+    it has no real hue at all, and a pure hue-swap would leave the
+    original pink's full saturation in place and render disconnected as
+    red instead of grey. Scaling saturation down to ~0 for that state
+    desaturates the icon properly instead.
+
+    The logo's white "wink" mark already has near-zero saturation, so
+    scaling it (by any factor) keeps it at ~0 -- it stays white regardless
+    of state. The two-tone circle (a solid color plus a lighter inner
+    shade of that same color, which is mostly a saturation difference)
+    keeps that same relative two-tone relationship after rescaling. This
+    is what lets one source image serve as every tray state color instead
+    of needing four separately-authored variants."""
+    r, g, b = [c / 255.0 for c in target_rgb]
+    target_h, target_s, _ = colorsys.rgb_to_hsv(r, g, b)
+    h, s, v = logo.convert("RGB").convert("HSV").split()
+    _, max_s = s.getextrema()
+    scale = (target_s * 255.0 / max_s) if max_s > 0 else 0.0
+    new_s = s.point(lambda p: min(255, int(p * scale)))
+    new_h = Image.new("L", h.size, int(round(target_h * 255)))
+    recolored = Image.merge("HSV", (new_h, new_s, v)).convert("RGB")
+    recolored.putalpha(logo.split()[3])
+    return recolored
+
+
 def build_icon_image(state):
+    """The live tray icon -- Wink's logo, retinted to `state`'s color so
+    the tray keeps signalling connection/recording status at a glance
+    (grey/teal/red/amber), exactly like the icon did before the real logo
+    existed. Falls back to a simple drawn placeholder if the logo asset
+    isn't available for some reason, so the tray icon is never just
+    missing."""
     color = STATE_COLORS.get(state, STATE_COLORS["idle"])
+    logo = _load_logo()
+    if logo is not None:
+        return _recolor_logo(logo, color)
+
     size = 64
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     draw.ellipse([4, 4, size - 4, size - 4], fill=color)
     # A simple "winking" mark (one open eye, one closed) so the icon reads
-    # as Wink's own mark at tray size without a bundled font/logo asset.
+    # as Wink's own mark at tray size even without the logo asset.
     eye_y = size * 0.42
     draw.ellipse([size * 0.28, eye_y, size * 0.40, eye_y + size * 0.10], fill=(255, 255, 255, 255))
     draw.line([size * 0.60, eye_y + size * 0.05, size * 0.72, eye_y + size * 0.05], fill=(255, 255, 255, 255), width=3)
     return img
+
+
+def build_app_icon_image():
+    """Wink's static brand mark at its own natural color -- used for the
+    packaged exe's file icon (see build.py's build_icon()), which
+    represents the app itself rather than any live connection/recording
+    state, unlike build_icon_image(state) above. Falls back to the same
+    idle-colored placeholder if the logo asset isn't available."""
+    logo = _load_logo()
+    if logo is not None:
+        return logo
+    return build_icon_image("idle")
 
 
 class TrayIcon:
