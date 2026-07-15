@@ -28,22 +28,61 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 
 
-def find_required_tool(name):
-    path = shutil.which(name)
-    if path is None:
-        print(f"ERROR: '{name}' not found on PATH. Install it and make sure it's on PATH before building.")
-        sys.exit(1)
-    return path
+def find_ffmpeg_pair():
+    """Locates ffmpeg.exe (and ffprobe.exe) to bundle. Prefers a PATH
+    directory that has BOTH ffmpeg.exe and ffprobe.exe together -- the
+    layout of an official ffmpeg.org build -- over just taking whichever
+    ffmpeg.exe happens to be first on PATH. Some other tools install their
+    own unrelated ffmpeg.exe (e.g. ImageMagick ships a delegate shim under
+    that exact name); grabbing one of those instead of the real thing
+    would silently bundle an ffmpeg that likely lacks libvpx-vp9/libopus
+    support, without any error until the very first capture fails."""
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        d = d.strip('"')
+        if not d:
+            continue
+        ffmpeg_candidate = pathlib.Path(d) / "ffmpeg.exe"
+        ffprobe_candidate = pathlib.Path(d) / "ffprobe.exe"
+        if ffmpeg_candidate.exists() and ffprobe_candidate.exists():
+            return str(ffmpeg_candidate), str(ffprobe_candidate)
+
+    # No directory has both -- fall back to whatever's first on PATH for
+    # each individually, same as a plain `where`/`which` would find.
+    return shutil.which("ffmpeg"), shutil.which("ffprobe")
+
+
+def verify_ffmpeg_codecs(ffmpeg_path):
+    """Best-effort sanity check that the ffmpeg we're about to bundle
+    actually has the encoders Wink needs -- warns rather than fails, since
+    this is a heuristic, not a guarantee of the reverse."""
+    try:
+        result = subprocess.run([ffmpeg_path, "-encoders"], capture_output=True, text=True, timeout=15)
+        output = result.stdout + result.stderr
+        missing = [enc for enc in ("libvpx-vp9", "libopus") if enc not in output]
+        if missing:
+            print(f"WARNING: {ffmpeg_path} doesn't list {', '.join(missing)} in its encoders --")
+            print("  this ffmpeg build likely can't produce the WebM/VP9/Opus output Wink needs.")
+            print("  Bundling it anyway, but recordings may fail to convert. If you have more than")
+            print("  one ffmpeg installed, check which directory comes first on PATH.")
+    except Exception as e:
+        print(f"Could not verify ffmpeg's encoder support (continuing anyway): {e}")
 
 
 def check_pyinstaller():
-    try:
-        subprocess.run(
-            [sys.executable, "-m", "PyInstaller", "--version"],
-            capture_output=True, check=True, text=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("ERROR: PyInstaller not installed. Run: pip install -r requirements-dev.txt")
+    result = subprocess.run(
+        [sys.executable, "-m", "PyInstaller", "--version"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        print("ERROR: 'python -m PyInstaller --version' failed.")
+        print(f"  Python: {sys.executable}")
+        if result.stdout.strip():
+            print("  stdout:", result.stdout.strip())
+        if result.stderr.strip():
+            print("  stderr:", result.stderr.strip())
+        print("  If PyInstaller is installed but this still fails, it's likely installed into a")
+        print("  different Python than the one running build.py -- check with:")
+        print(f"    {sys.executable} -m pip show pyinstaller")
         sys.exit(1)
 
 
@@ -66,10 +105,13 @@ def build_icon():
 
 def main():
     print("Locating ffmpeg on PATH to bundle...")
-    ffmpeg_path = find_required_tool("ffmpeg")
-    ffprobe_path = shutil.which("ffprobe")  # not required at runtime, bundled too if present
+    ffmpeg_path, ffprobe_path = find_ffmpeg_pair()
+    if ffmpeg_path is None:
+        print("ERROR: ffmpeg not found on PATH. Install it and make sure it's on PATH before building.")
+        sys.exit(1)
     print(f"  ffmpeg:  {ffmpeg_path}")
     print(f"  ffprobe: {ffprobe_path or '(not found on PATH -- skipping; not required at runtime)'}")
+    verify_ffmpeg_codecs(ffmpeg_path)
 
     check_pyinstaller()
     icon_path = build_icon()
