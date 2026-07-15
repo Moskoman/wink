@@ -1,8 +1,16 @@
 #!/bin/sh
-# Auto-builds Wink.exe after every local commit.
+# Auto-builds Wink.exe after every local commit on main or develop.
 # Installed via install_hooks.py -- .git/hooks isn't tracked by git itself,
 # so cloning this repo elsewhere won't pick this up automatically; that's
 # intentional (see install_hooks.py's docstring).
+#
+# Branch-gated on purpose: feature branches collect a lot of small WIP/
+# fixup commits during active work (see the file-corruption recoveries in
+# this repo's own history, for instance), and a full PyInstaller build
+# after each one is slow and produces an exe nobody's ready to use yet.
+# main and develop are the two branches actually meant to reflect a
+# runnable state at all times, so those are the only ones that trigger a
+# build.
 #
 # Also writes everything to scripts/post-commit-build.log (gitignored),
 # in addition to stdout -- many git GUIs (VS Code, GitHub Desktop,
@@ -13,6 +21,16 @@
 
 ROOT="$(git rev-parse --show-toplevel)"
 LOG="$ROOT/scripts/post-commit-build.log"
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+
+case "$BRANCH" in
+    main|develop)
+        ;;
+    *)
+        echo "[wink] post-commit: on branch '$BRANCH' (not main/develop) -- skipping the .exe build." | tee -a "$LOG"
+        exit 0
+        ;;
+esac
 
 {
     echo "---- $(date) ----"
