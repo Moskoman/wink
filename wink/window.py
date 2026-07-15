@@ -197,6 +197,40 @@ def _fix_taskbar_visibility(root):
         logger.warning("Could not adjust taskbar visibility for the custom title bar: %s", e)
 
 
+def _force_foreground(win):
+    """Forces real OS-level foreground/focus onto `win` on Windows.
+
+    Tk's focus_force() wasn't enough in practice: Windows has a hard
+    restriction on which process is allowed to steal foreground focus
+    (SetForegroundWindow can silently no-op for a caller that doesn't meet
+    its conditions), and overrideredirect popups are especially prone to
+    this since they skip the normal window-activation sequence entirely.
+    The result was a dialog that *looked* focused (drawn on top, a click
+    might even show a text cursor) but never actually received keystrokes
+    -- the OS was still routing them to whatever window really had
+    foreground status.
+
+    Calling SetForegroundWindow/BringWindowToTop/SetActiveWindow directly
+    goes around Tk's abstraction the same way _fix_taskbar_visibility()
+    already does for the taskbar entry. Best-effort -- logs and continues
+    on failure rather than blocking the dialog from opening at all."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        win.update_idletasks()
+        user32 = ctypes.windll.user32
+        raw_id = win.winfo_id()
+        hwnd = user32.GetParent(raw_id) or raw_id
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetActiveWindow(hwnd)
+        logger.info("Forced foreground focus onto hwnd=%s.", hwnd)
+    except Exception as e:
+        logger.warning("Could not force foreground focus: %s", e)
+
+
 def _detect_obs_settings():
     """Reads OBS's own WebSocket server config (port + password) straight
     from its plugin config file, if it exists. Returns (port, password,
@@ -242,10 +276,10 @@ class WinkWindow:
         self.root.overrideredirect(True)
         self.root.geometry("440x430+200+200")
         apply_dark_theme(self.root)
-        self.root.protocol("WM_DELETE_WINDOW", self._hide_to_tray)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close_button)
         self.root.bind("<Unmap>", self._on_unmap)
 
-        build_titlebar(self.root, f"Wink v{version}", on_close=self._hide_to_tray, on_minimize=self._hide_to_tray)
+        build_titlebar(self.root, f"Wink v{version}", on_close=self._on_close_button, on_minimize=self._on_minimize_button)
 
         self.body = tk.Frame(self.root, bg=BG)
         self.body.pack(fill="both", expand=True)
@@ -427,13 +461,38 @@ class WinkWindow:
     def _hide_to_tray(self):
         self.root.withdraw()
 
+    def _on_close_button(self):
+        """Wired to both the titlebar's close (X) button and the native
+        WM_DELETE_WINDOW protocol (e.g. Alt+F4). Configurable via Settings
+        -- close_to_tray defaults to True (Wink's original behavior:
+        closing just hides the window, since the tray icon is how you
+        actually quit), but some people would rather the close button
+        just quit outright."""
+        if self.cfg.get("close_to_tray", True):
+            self._hide_to_tray()
+        else:
+            self.request_quit()
+
+    def _on_minimize_button(self):
+        """Wired to the titlebar's minimize (-) button. Configurable via
+        Settings -- minimize_to_tray defaults to True (send to tray, same
+        as close), but if disabled this just does a normal OS minimize
+        instead, leaving a taskbar entry to restore from (the taskbar fix
+        in _fix_taskbar_visibility is what makes that entry show up at all
+        for this overrideredirect window)."""
+        if self.cfg.get("minimize_to_tray", True):
+            self._hide_to_tray()
+        else:
+            self.root.iconify()
+
     def _on_unmap(self, _event):
-        # Defensive fallback: with the native frame gone, minimizing only
-        # ever happens via our own button (which already withdraws
-        # directly) -- but some external paths (taskbar right-click,
-        # Win+Down) might still iconify the window despite
-        # overrideredirect, so catch that case too.
-        if self.root.state() == "iconic":
+        # Defensive fallback: catches minimize paths that don't go through
+        # our own minimize button (taskbar right-click, Win+Down, etc.),
+        # which can still iconify the window despite overrideredirect.
+        # Only withdraws (sends to tray) if minimize_to_tray is enabled --
+        # otherwise leave it iconified normally so it stays in the
+        # taskbar.
+        if self.root.state() == "iconic" and self.cfg.get("minimize_to_tray", True):
             self.root.withdraw()
 
     def mainloop(self):
@@ -466,20 +525,22 @@ class SettingsDialog(tk.Toplevel):
         self.update_idletasks()
         self.geometry(f"420x{self.winfo_reqheight()}")
 
-        # grab_set() before the window is actually visible on screen can
-        # hang the whole event loop waiting on the window manager --
-        # especially likely with overrideredirect(True), which skips the
-        # usual native map/decorate sequence. wait_visibility() blocks
-        # (safely, still processing events) until the window is really
-        # drawn, which is what was missing here -- without it, clicking
-        # Settings could freeze the app.
+        # No grab_set() here -- deliberately. A local grab on an
+        # overrideredirect Toplevel is fragile on Windows: if the app loses
+        # OS-level foreground focus entirely while the grab is active (e.g.
+        # the user clicks a different application, or alt-tabs away), the
+        # grab and the OS's own activation state can end up fighting each
+        # other, and Tk's event loop gets stuck waiting -- the whole app
+        # freezes and needs to be killed. transient(parent) above already
+        # keeps this dialog associated with and stacked above the main
+        # window, which is enough for the common case (it doesn't get lost
+        # behind the main window); we're trading strict modality (nothing
+        # technically stops you from clicking back into the main window
+        # while Settings is open) for not being able to freeze the whole
+        # app, which is the right side of that trade.
         self.deiconify()
         self.wait_visibility()
         self.lift()
-        try:
-            self.grab_set()
-        except tk.TclError as e:
-            logger.warning("Could not grab input for the Settings dialog (continuing without a modal grab): %s", e)
         # focus_set() only sets Tk's internal focus model -- with
         # overrideredirect(True) (a borderless popup-style window), Windows
         # can leave real OS-level keyboard focus on the parent window even
@@ -489,6 +550,19 @@ class SettingsDialog(tk.Toplevel):
         # explicitly forces OS-level window activation, which is what was
         # actually missing here.
         self.focus_force()
+        # Tk's focus_force() turned out not to be reliable enough on its
+        # own for an overrideredirect popup on Windows -- go straight to
+        # the Win32 APIs as well (see _force_foreground's docstring).
+        _force_foreground(self)
+        # Belt-and-suspenders: also re-assert foreground focus on the
+        # first click anywhere in the dialog, in case the initial call
+        # above raced with the window still finishing its native setup.
+        # Unbinds itself after firing once so it doesn't fight normal
+        # clicking/typing afterward.
+        def _reassert_focus_once(_event):
+            _force_foreground(self)
+            self.unbind("<Button-1>")
+        self.bind("<Button-1>", _reassert_focus_once)
 
     def _section(self, text):
         ttk.Label(self.body, text=text, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
@@ -556,6 +630,18 @@ class SettingsDialog(tk.Toplevel):
         self.anki_url_var = self._field("AnkiConnect URL", cfg["anki_connect_url"])
         self.max_seconds_var = self._field("Max record (sec)", cfg["max_record_seconds"])
 
+        self._section("Window")
+        self.close_to_tray_var = tk.BooleanVar(value=cfg.get("close_to_tray", True))
+        ttk.Checkbutton(
+            self.body, text="Close button (X) sends to tray instead of quitting",
+            variable=self.close_to_tray_var,
+        ).pack(anchor="w", padx=16)
+        self.minimize_to_tray_var = tk.BooleanVar(value=cfg.get("minimize_to_tray", True))
+        ttk.Checkbutton(
+            self.body, text="Minimize button (–) sends to tray instead of the taskbar",
+            variable=self.minimize_to_tray_var,
+        ).pack(anchor="w", padx=16, pady=(2, 0))
+
         self._error_var = tk.StringVar(value="")
         ttk.Label(self.body, textvariable=self._error_var, foreground="#e57373", wraplength=380).pack(
             anchor="w", padx=16, pady=(8, 0)
@@ -611,6 +697,8 @@ class SettingsDialog(tk.Toplevel):
             new_cfg["anki_audio_field"] = self.anki_audio_var.get().strip()
             new_cfg["lookback_days"] = int(self.lookback_var.get())
             new_cfg["anki_connect_url"] = self.anki_url_var.get().strip() or "http://127.0.0.1:8765"
+            new_cfg["close_to_tray"] = self.close_to_tray_var.get()
+            new_cfg["minimize_to_tray"] = self.minimize_to_tray_var.get()
 
             video_hk = self._read_hotkey(self.video_hk)
             audio_hk = self._read_hotkey(self.audio_hk)
