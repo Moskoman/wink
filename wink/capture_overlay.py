@@ -103,20 +103,16 @@ class CaptureOverlay:
                 "items": [],  # canvas item ids currently drawn for this slot -- cleared before every redraw
             }
 
-        # -transparentcolor has to be applied *after* the window's real
-        # HWND, geometry, and background are all actually realized on
-        # screen -- setting it right after Toplevel() (before there's any
-        # content) can silently fail to take effect on some systems,
-        # which is exactly what leaves the window rendering as a solid
-        # opaque block instead of a see-through one. update_idletasks()
-        # forces that realization first.
+        # Transparency + click-through are set up together in one Win32
+        # call rather than Tk's own "-transparentcolor" attribute followed
+        # by a separate SetWindowLongW -- doing it in two steps (tried in
+        # v0.213) was the actual bug: SetWindowLongW to add
+        # WS_EX_TRANSPARENT for click-through was silently discarding the
+        # color-key transparency Tk had just set up, leaving the window
+        # opaque again. See _apply_transparency_and_clickthrough's
+        # docstring for the full explanation.
         self.win.update_idletasks()
-        try:
-            self.win.attributes("-transparentcolor", BG_TRANSPARENT_KEY)
-        except tk.TclError:
-            logger.warning("This Tk build doesn't support -transparentcolor -- overlay won't be see-through.")
-
-        _make_clickthrough(self.win)
+        _apply_transparency_and_clickthrough(self.win, BG_TRANSPARENT_KEY)
 
     def set_state(self, capture_type, state):
         """state is one of "capturing"/"processing"/"success"/"error", or
@@ -207,18 +203,40 @@ class CaptureOverlay:
         slot["items"] = [dot, line1, line2]
 
 
-def _make_clickthrough(win):
-    """Makes `win` a true click-through overlay on Windows -- clicks pass
-    straight to whatever's underneath instead of the overlay stealing
-    them. Same direct ctypes/Win32 approach as window.py's
+def _apply_transparency_and_clickthrough(win, key_color_hex):
+    """Makes `win` both see-through (everywhere `key_color_hex` is drawn)
+    and click-through (clicks pass to whatever's underneath) on Windows,
+    via raw Win32 calls -- same direct ctypes approach as window.py's
     _force_foreground()/_fix_taskbar_visibility() (Tk has no
-    cross-platform API for this). WS_EX_LAYERED is required for
-    WS_EX_TRANSPARENT to take effect; WS_EX_TRANSPARENT is what actually
-    makes clicks fall through to the window below. Best-effort -- if this
-    fails the overlay still works, it's just technically clickable
-    (nothing here needs clicks, so a stray one would just do nothing
-    anyway)."""
+    cross-platform API for either of these).
+
+    v0.213 tried to get transparency from Tk's own "-transparentcolor"
+    attribute and click-through from a separate, later SetWindowLongW
+    call. That's the wrong order: Tk's "-transparentcolor" works by
+    calling SetWindowLongW (to add WS_EX_LAYERED) followed by
+    SetLayeredWindowAttributes (to set the actual color key). A *second*,
+    independent SetWindowLongW call afterward -- ours, adding
+    WS_EX_TRANSPARENT for click-through -- silently discards whatever
+    SetLayeredWindowAttributes had configured, leaving the window layered
+    but with no color key at all, which Windows then renders as a plain
+    opaque window instead of a transparent one. Hence the solid black
+    square instead of just the dots.
+
+    The fix is to never let Tk touch this window's layered attributes at
+    all: do the whole sequence ourselves, in the order that actually
+    sticks -- one SetWindowLongW call that sets WS_EX_LAYERED |
+    WS_EX_TRANSPARENT together, followed by SetLayeredWindowAttributes
+    with the color key, called *after* that style change rather than
+    before it.
+
+    Best-effort -- if this fails (non-Windows, or something unexpected),
+    falls back to Tk's own "-transparentcolor" so the window is at least
+    functional, just not click-through."""
     if sys.platform != "win32":
+        try:
+            win.attributes("-transparentcolor", key_color_hex)
+        except tk.TclError:
+            logger.warning("This Tk build doesn't support -transparentcolor -- overlay won't be see-through.")
         return
     try:
         import ctypes
@@ -227,10 +245,24 @@ def _make_clickthrough(win):
         GWL_EXSTYLE = -20
         WS_EX_LAYERED = 0x00080000
         WS_EX_TRANSPARENT = 0x00000020
+        LWA_COLORKEY = 0x00000001
 
         user32 = ctypes.windll.user32
         hwnd = win.winfo_id()
+
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+
+        # COLORREF is 0x00BBGGRR (byte order reversed from the usual
+        # "#RRGGBB" hex Tk/HTML use).
+        hexcolor = key_color_hex.lstrip("#")
+        r, g, b = int(hexcolor[0:2], 16), int(hexcolor[2:4], 16), int(hexcolor[4:6], 16)
+        colorref = r | (g << 8) | (b << 16)
+
+        # Called *after* SetWindowLongW above, deliberately -- see this
+        # function's docstring for why that order is what actually makes
+        # the transparency stick instead of getting silently discarded.
+        if not user32.SetLayeredWindowAttributes(hwnd, colorref, 0, LWA_COLORKEY):
+            logger.warning("SetLayeredWindowAttributes failed (error=%s) -- overlay may render opaque.", ctypes.get_last_error())
     except Exception as e:
-        logger.warning("Could not make capture overlay click-through: %s", e)
+        logger.warning("Could not set up capture overlay transparency/click-through: %s", e)
