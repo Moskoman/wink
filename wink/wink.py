@@ -52,7 +52,7 @@ from window import WinkWindow
 
 # Bump the last number (x.yyy) any time this script changes, so the version
 # shown in the window/tray always tells you exactly what's running.
-__version__ = "0.210"
+__version__ = "0.211"
 
 _hotkey_lock = threading.Lock()
 

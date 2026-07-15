@@ -30,6 +30,7 @@ this to reflect live status without polling. on_card_sent() is called
 screenshot), so the window can refresh its "last card" panel.
 """
 
+import concurrent.futures
 import logging
 import os
 import shutil
@@ -166,20 +167,40 @@ class Recorder:
                     audio_path = media.extract_audio(output_path, tmp_dir)
                     anki_client.send_capture_to_anki(self.cfg, audio_path=audio_path)
                 else:
-                    send_path = media.prepare_for_anki(output_path, tmp_dir)
+                    # The WebM encode, thumbnail grab, and audio extraction
+                    # are three independent ffmpeg invocations that all just
+                    # read output_path and write their own separate file --
+                    # nothing here depends on anything else here. They used
+                    # to run one after another, so the (much faster)
+                    # thumbnail/audio steps sat waiting on the (much slower)
+                    # VP9 encode to finish before even starting. Running them
+                    # concurrently means total wall time is roughly the
+                    # slowest of the three (almost always the video encode)
+                    # instead of the sum of all three.
+                    want_audio = bool((self.cfg.get("anki_audio_field") or "").strip())
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                        video_future = executor.submit(media.prepare_for_anki, output_path, tmp_dir)
+                        thumb_future = executor.submit(media.extract_thumbnail, output_path, tmp_dir)
+                        audio_future = (
+                            executor.submit(media.extract_audio, output_path, tmp_dir) if want_audio else None
+                        )
 
-                    # Extract the thumbnail from the original recording (any
-                    # container ffmpeg can read works fine for a single frame
-                    # grab), not the possibly-converted copy -- no need to wait
-                    # on the conversion step just to get a poster image.
-                    thumb_path = media.extract_thumbnail(output_path, tmp_dir)
+                        # .result() re-raises any exception from the worker
+                        # thread here on the main thread, so the existing
+                        # try/except below still catches encode/extraction
+                        # failures exactly as before.
+                        send_path = video_future.result()
+                        thumb_path = thumb_future.result()
+                        audio_path = audio_future.result() if audio_future else None
 
-                    audio_path = None
-                    if (self.cfg.get("anki_audio_field") or "").strip():
-                        audio_path = media.extract_audio(output_path, tmp_dir)
+                    # Cheap (a file copy + a Pillow composite) compared to
+                    # the ffmpeg calls above, so not worth parallelizing --
+                    # this just needs thumb_path to already exist.
+                    poster_path = media.make_poster_copy(thumb_path, tmp_dir) if thumb_path else None
 
                     anki_client.send_capture_to_anki(
-                        self.cfg, video_path=send_path, thumb_path=thumb_path, audio_path=audio_path
+                        self.cfg, video_path=send_path, thumb_path=thumb_path,
+                        poster_path=poster_path, audio_path=audio_path,
                     )
                 self.on_card_sent()
             except Exception as e:
@@ -230,9 +251,9 @@ class Recorder:
 
         tmp_dir = tempfile.mkdtemp(prefix="wink_shot_")
         try:
-            image_path = media.save_screenshot_data_url(data_url, tmp_dir)
-            media.overlay_play_icon(image_path)
-            anki_client.send_screenshot_as_poster(self.cfg, image_path)
+            plain_path = media.save_screenshot_data_url(data_url, tmp_dir)
+            poster_path = media.make_poster_copy(plain_path, tmp_dir)
+            anki_client.send_screenshot_as_poster(self.cfg, plain_path=plain_path, poster_path=poster_path)
             self.on_card_sent()
         except Exception as e:
             logger.error("Failed to save/send screenshot: %s", e)
