@@ -9,26 +9,35 @@ Settings' hotkey section, the main window's hint text, etc.).
 Each dot is invisible until its capture type is actually doing something,
 then cycles through up to four states as that capture progresses:
 
-  capturing  -- red pulsing dot. Video/Audio: while the hotkey is held
-                and OBS is recording. Screenshot: the brief moment the
-                GetSourceScreenshot request is in flight.
-  processing -- amber spinning ring. ffmpeg encode/extraction (video,
-                audio) or the AnkiConnect upload (all three).
-  success    -- green dot with a checkmark. Lingers for
-                SUCCESS_LINGER_MS then clears itself automatically.
-  error      -- red dot with an X. Lingers for ERROR_LINGER_MS then
+  capturing  -- while the hotkey is held and OBS is recording (Video/
+                Audio) or the GetSourceScreenshot request is in flight
+                (Screenshot). Shows a *per-type* icon -- video/audio/
+                screenshot each get their own distinct animation here,
+                since this is the one state where which of the three
+                dots is lit actually matters visually, not just which
+                slot it's in.
+  processing -- ffmpeg encode/extraction (video, audio) or the
+                AnkiConnect upload (all three). One shared icon
+                regardless of which slot is showing it.
+  success    -- one shared icon. Lingers for SUCCESS_LINGER_MS then
+                clears itself automatically.
+  error      -- one shared icon. Lingers for ERROR_LINGER_MS then
                 clears itself automatically.
 
-Real animated GIFs are supported per-state (one file each for capturing/
-processing/success/error -- not per capture type, since all three dots
-show the same graphic for a given state, just in a different slot). Drop
-files into ASSETS_DIR (see below) using the exact names in GIF_FILENAMES
-and they're picked up automatically, resized with bilinear resampling to
-fit DOT_SIZE -- no code changes needed. Until a given state's file
-exists, that state falls back to the original placeholder Canvas
-drawing (pulsing/spinning/check/X), so the overlay is always fully
-functional either way. The public surface either path uses is just
-set_state(capture_type, state), so this fallback is invisible to
+Real animated GIFs are supported per *identity* -- video/audio/screenshot
+(only ever shown for the "capturing" state) plus processing/success/error
+(shared across all three slots) -- six identities total. Each identity
+has two phases: startup (plays once, start to finish, the moment its gif
+first appears) and idle (loops forever after startup finishes, until the
+state changes again). Drop files into ASSETS_DIR (see below) named
+"{identity}_startup.gif" / "{identity}_idle.gif" and they're picked up
+automatically, resized with bilinear resampling to fit DOT_SIZE -- no
+code changes needed. Either phase missing for a given identity falls back
+gracefully (see _load_gif_frames/_play_frames); every phase of every
+identity missing falls all the way back to the original placeholder
+Canvas drawing (pulsing dot/spinning ring/check/X), so the overlay is
+always fully functional either way. The public surface every path uses
+is just set_state(capture_type, state), so this fallback is invisible to
 obs_client.py/window.py.
 
 Thread-safety: exactly like WinkWindow, nothing here is safe to touch
@@ -67,10 +76,11 @@ MARGIN = 14
 # exists, so anything dropped in here before building ships with
 # dist/Wink.exe automatically.
 #
-# One file per *state*, not per capture type -- capturing/processing/
-# success/error look the same regardless of which of the three dots
-# (video/audio/screenshot) is showing them, only the dot's position
-# differs. Any square resolution works: frames are resized down to
+# Naming: "{identity}_{phase}.gif", where identity is one of "video",
+# "audio", "screenshot" (capturing-state icons, one per capture type) or
+# "processing", "success", "error" (shared icons), and phase is
+# "startup" or "idle" -- see this module's docstring for what each
+# means. Any square resolution works: frames are resized down to
 # DOT_SIZE with bilinear resampling at load time, but authoring larger
 # than the live render size (e.g. 128x128px) gives that downscale some
 # headroom to stay crisp rather than looking soft, especially at higher
@@ -85,31 +95,37 @@ def _resource_base_dir():
 
 
 ASSETS_DIR = _resource_base_dir() / "assets" / "capture_gifs"
-GIF_FILENAMES = {
-    "capturing": "capturing.gif",
-    "processing": "processing.gif",
-    "success": "success.gif",
-    "error": "error.gif",
-}
 
-_gif_cache = {}  # state -> [(PhotoImage, frame_duration_ms), ...], or None once confirmed missing/unloadable
+_gif_cache = {}  # (identity, phase) -> [(PhotoImage, frame_duration_ms), ...], or None once confirmed missing/unloadable
 
 
-def _load_gif_frames(state):
-    """Loads and caches (once per state, for the process's lifetime) the
-    frames for `state`'s GIF from ASSETS_DIR, each resized to DOT_SIZE
-    with bilinear resampling. Returns None -- and CaptureOverlay falls
-    back to its placeholder Canvas drawing for that state -- if there's
-    no file for it yet, Pillow isn't available, or the file fails to
-    load; this is the expected, fully-supported state until real GIF
-    assets are provided, not an error condition worth surfacing."""
-    if state in _gif_cache:
-        return _gif_cache[state]
+def _identity_for(capture_type, state):
+    """Maps a (capture_type, state) pair to the GIF identity that should
+    represent it. "capturing" is the one state where the specific
+    capture type matters visually -- video/audio/screenshot each get
+    their own icon -- so the slot's own capture_type IS the identity.
+    Every other state (processing/success/error) is a shared icon
+    regardless of which slot is showing it, so the state name itself is
+    the identity."""
+    return capture_type if state == "capturing" else state
 
-    filename = GIF_FILENAMES.get(state)
-    path = ASSETS_DIR / filename if filename else None
+
+def _load_gif_frames(identity, phase):
+    """Loads and caches (once per identity+phase, for the process's
+    lifetime) the frames for "{identity}_{phase}.gif" from ASSETS_DIR,
+    each resized to DOT_SIZE with bilinear resampling. Returns None --
+    and callers fall back to something else, see _play_frames/set_state
+    -- if there's no file for it yet, Pillow isn't available, or the
+    file fails to load; this is the expected, fully-supported state
+    until real GIF assets are provided, not an error condition worth
+    surfacing."""
+    cache_key = (identity, phase)
+    if cache_key in _gif_cache:
+        return _gif_cache[cache_key]
+
+    path = ASSETS_DIR / f"{identity}_{phase}.gif"
     frames = None
-    if path and path.exists():
+    if path.exists():
         try:
             from PIL import Image, ImageSequence, ImageTk
 
@@ -129,7 +145,7 @@ def _load_gif_frames(state):
             logger.warning("Could not load capture overlay GIF %s: %s", path, e)
             frames = None
 
-    _gif_cache[state] = frames
+    _gif_cache[cache_key] = frames
     return frames
 
 # Arbitrary, unlikely-to-collide color used as the transparency key --
@@ -210,12 +226,21 @@ class CaptureOverlay:
         self._clear_slot_canvas(slot)
         slot["state"] = state
 
-        # A real GIF for this state (see ASSETS_DIR/GIF_FILENAMES above)
-        # always takes priority over the placeholder Canvas drawing --
-        # falls back automatically if none has been provided yet.
-        frames = _load_gif_frames(state) if state else None
-        if frames:
-            self._animate_gif(capture_type, slot, state, frames, 0)
+        # A real GIF pair for this identity (see ASSETS_DIR/_identity_for
+        # above) always takes priority over the placeholder Canvas
+        # drawing -- falls back automatically if neither phase has been
+        # provided yet.
+        identity = _identity_for(capture_type, state) if state else None
+        startup_frames = _load_gif_frames(identity, "startup") if identity else None
+        idle_frames = _load_gif_frames(identity, "idle") if identity else None
+
+        if startup_frames or idle_frames:
+            # Prefer starting with the startup phase (plays once, then
+            # hands off to idle); if only an idle asset exists, just
+            # start looping that directly.
+            first_frames = startup_frames or idle_frames
+            first_mode = "startup" if startup_frames else "idle"
+            self._play_frames(capture_type, slot, state, first_frames, 0, first_mode, idle_frames)
         elif state == "capturing":
             self._animate_pulse(capture_type, slot, 0)
         elif state == "processing":
@@ -271,26 +296,42 @@ class CaptureOverlay:
         slot["items"] = [track, arc]
         slot["anim_job"] = self.win.after(ANIM_FRAME_MS, lambda: self._animate_spin(capture_type, slot, tick + 1))
 
-    def _animate_gif(self, capture_type, slot, state, frames, index):
-        """Plays a real GIF's frames back at their own per-frame timing
-        (rather than the placeholder animations' fixed ANIM_FRAME_MS
-        tick) -- mirrors _animate_pulse/_animate_spin's "bail out if
-        superseded" guard, just checked by state rather than a hardcoded
-        string since this one function serves all four states."""
+    def _play_frames(self, capture_type, slot, state, frames, index, mode, idle_frames):
+        """Plays one frame of a real GIF then schedules the next,
+        honoring each frame's own encoded duration (rather than the
+        placeholder animations' fixed ANIM_FRAME_MS tick). Mirrors
+        _animate_pulse/_animate_spin's "bail out if superseded" guard.
+
+        `mode` is "startup" (plays `frames` once, start to finish, then
+        automatically hands off to `idle_frames` on a loop -- or re-loops
+        `frames` itself if no idle asset exists, so playback keeps going
+        rather than freezing on the last startup frame) or "idle" (loops
+        `frames` forever)."""
         if slot["state"] != state:
             return  # superseded by a later set_state() call -- stop rescheduling
         self._clear_slot_canvas(slot)
         x0, y0, x1, y1 = slot["bbox"]
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        photo, duration = frames[index % len(frames)]
+        photo, duration = frames[index]
         item = self.canvas.create_image(cx, cy, image=photo)
         slot["items"] = [item]
         slot["gif_photo_ref"] = photo
-        if len(frames) > 1:
-            next_index = (index + 1) % len(frames)
+
+        next_index = index + 1
+        if next_index < len(frames):
             slot["anim_job"] = self.win.after(
-                duration, lambda: self._animate_gif(capture_type, slot, state, frames, next_index)
+                duration, lambda: self._play_frames(capture_type, slot, state, frames, next_index, mode, idle_frames)
             )
+        elif mode == "startup":
+            loop_frames = idle_frames or frames
+            slot["anim_job"] = self.win.after(
+                duration, lambda: self._play_frames(capture_type, slot, state, loop_frames, 0, "idle", idle_frames)
+            )
+        elif len(frames) > 1:
+            slot["anim_job"] = self.win.after(
+                duration, lambda: self._play_frames(capture_type, slot, state, frames, 0, "idle", idle_frames)
+            )
+        # else: idle mode, single frame -- nothing further to schedule, stays static.
 
     def _draw_success(self, slot):
         x0, y0, x1, y1 = slot["bbox"]
