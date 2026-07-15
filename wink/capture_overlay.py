@@ -19,12 +19,17 @@ then cycles through up to four states as that capture progresses:
   error      -- red dot with an X. Lingers for ERROR_LINGER_MS then
                 clears itself automatically.
 
-Placeholder graphics for now, per request -- everything here is drawn
-with plain Canvas primitives rather than actual GIF files. The public
-surface is just set_state(capture_type, state), so swapping in real
-animated GIFs later (Pillow's ImageSequence.Iterator to pull frames, a
-Label instead of these Canvas draws) only touches this file -- nothing
-about how obs_client.py or window.py call in needs to change.
+Real animated GIFs are supported per-state (one file each for capturing/
+processing/success/error -- not per capture type, since all three dots
+show the same graphic for a given state, just in a different slot). Drop
+files into ASSETS_DIR (see below) using the exact names in GIF_FILENAMES
+and they're picked up automatically, resized with bilinear resampling to
+fit DOT_SIZE -- no code changes needed. Until a given state's file
+exists, that state falls back to the original placeholder Canvas
+drawing (pulsing/spinning/check/X), so the overlay is always fully
+functional either way. The public surface either path uses is just
+set_state(capture_type, state), so this fallback is invisible to
+obs_client.py/window.py.
 
 Thread-safety: exactly like WinkWindow, nothing here is safe to touch
 from a background thread directly. WinkWindow owns the actual queueing
@@ -43,6 +48,7 @@ window.py already being Windows-specific).
 
 import logging
 import math
+import pathlib
 import sys
 import tkinter as tk
 
@@ -53,6 +59,78 @@ SLOT_ORDER = ("video", "audio", "screenshot")
 DOT_SIZE = 28
 DOT_GAP = 12
 MARGIN = 14
+
+# Where real GIF assets live, if provided -- resolved against sys._MEIPASS
+# (PyInstaller's extraction folder) when running as a frozen exe, or this
+# file's own folder in dev mode, so the lookup works identically either
+# way. build.py bundles this whole folder in via --add-data when it
+# exists, so anything dropped in here before building ships with
+# dist/Wink.exe automatically.
+#
+# One file per *state*, not per capture type -- capturing/processing/
+# success/error look the same regardless of which of the three dots
+# (video/audio/screenshot) is showing them, only the dot's position
+# differs. Any square resolution works: frames are resized down to
+# DOT_SIZE with bilinear resampling at load time, but authoring larger
+# than the live render size (e.g. 128x128px) gives that downscale some
+# headroom to stay crisp rather than looking soft, especially at higher
+# Windows display-scaling percentages. Use standard single-color GIF
+# transparency for the background (not real per-pixel alpha -- GIF
+# doesn't support that) so it composites cleanly with the overlay's own
+# color-key transparency.
+def _resource_base_dir():
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return pathlib.Path(sys._MEIPASS)
+    return pathlib.Path(__file__).resolve().parent
+
+
+ASSETS_DIR = _resource_base_dir() / "assets" / "capture_gifs"
+GIF_FILENAMES = {
+    "capturing": "capturing.gif",
+    "processing": "processing.gif",
+    "success": "success.gif",
+    "error": "error.gif",
+}
+
+_gif_cache = {}  # state -> [(PhotoImage, frame_duration_ms), ...], or None once confirmed missing/unloadable
+
+
+def _load_gif_frames(state):
+    """Loads and caches (once per state, for the process's lifetime) the
+    frames for `state`'s GIF from ASSETS_DIR, each resized to DOT_SIZE
+    with bilinear resampling. Returns None -- and CaptureOverlay falls
+    back to its placeholder Canvas drawing for that state -- if there's
+    no file for it yet, Pillow isn't available, or the file fails to
+    load; this is the expected, fully-supported state until real GIF
+    assets are provided, not an error condition worth surfacing."""
+    if state in _gif_cache:
+        return _gif_cache[state]
+
+    filename = GIF_FILENAMES.get(state)
+    path = ASSETS_DIR / filename if filename else None
+    frames = None
+    if path and path.exists():
+        try:
+            from PIL import Image, ImageSequence, ImageTk
+
+            try:
+                resample = Image.Resampling.BILINEAR  # Pillow >= 9.1
+            except AttributeError:
+                resample = Image.BILINEAR  # older Pillow
+
+            loaded = []
+            with Image.open(path) as img:
+                for frame in ImageSequence.Iterator(img):
+                    duration = frame.info.get("duration") or ANIM_FRAME_MS
+                    resized = frame.convert("RGBA").resize((DOT_SIZE, DOT_SIZE), resample)
+                    loaded.append((ImageTk.PhotoImage(resized), duration))
+            frames = loaded or None
+        except Exception as e:
+            logger.warning("Could not load capture overlay GIF %s: %s", path, e)
+            frames = None
+
+    _gif_cache[state] = frames
+    return frames
 
 # Arbitrary, unlikely-to-collide color used as the transparency key --
 # anywhere this exact color is drawn (i.e. the untouched background)
@@ -101,6 +179,7 @@ class CaptureOverlay:
                 "anim_job": None,
                 "linger_job": None,
                 "items": [],  # canvas item ids currently drawn for this slot -- cleared before every redraw
+                "gif_photo_ref": None,  # keeps the current frame's PhotoImage alive -- Tk drops ones with no live ref
             }
 
         # Transparency + click-through are set up together in one Win32
@@ -131,17 +210,26 @@ class CaptureOverlay:
         self._clear_slot_canvas(slot)
         slot["state"] = state
 
-        if state == "capturing":
+        # A real GIF for this state (see ASSETS_DIR/GIF_FILENAMES above)
+        # always takes priority over the placeholder Canvas drawing --
+        # falls back automatically if none has been provided yet.
+        frames = _load_gif_frames(state) if state else None
+        if frames:
+            self._animate_gif(capture_type, slot, state, frames, 0)
+        elif state == "capturing":
             self._animate_pulse(capture_type, slot, 0)
         elif state == "processing":
             self._animate_spin(capture_type, slot, 0)
         elif state == "success":
             self._draw_success(slot)
-            slot["linger_job"] = self.win.after(SUCCESS_LINGER_MS, lambda: self.set_state(capture_type, None))
         elif state == "error":
             self._draw_error(slot)
-            slot["linger_job"] = self.win.after(ERROR_LINGER_MS, lambda: self.set_state(capture_type, None))
         # state is None (or anything unrecognized) -- already cleared above, nothing further to draw.
+
+        if state == "success":
+            slot["linger_job"] = self.win.after(SUCCESS_LINGER_MS, lambda: self.set_state(capture_type, None))
+        elif state == "error":
+            slot["linger_job"] = self.win.after(ERROR_LINGER_MS, lambda: self.set_state(capture_type, None))
 
     def _cancel_slot_jobs(self, slot):
         for key in ("anim_job", "linger_job"):
@@ -182,6 +270,27 @@ class CaptureOverlay:
         )
         slot["items"] = [track, arc]
         slot["anim_job"] = self.win.after(ANIM_FRAME_MS, lambda: self._animate_spin(capture_type, slot, tick + 1))
+
+    def _animate_gif(self, capture_type, slot, state, frames, index):
+        """Plays a real GIF's frames back at their own per-frame timing
+        (rather than the placeholder animations' fixed ANIM_FRAME_MS
+        tick) -- mirrors _animate_pulse/_animate_spin's "bail out if
+        superseded" guard, just checked by state rather than a hardcoded
+        string since this one function serves all four states."""
+        if slot["state"] != state:
+            return  # superseded by a later set_state() call -- stop rescheduling
+        self._clear_slot_canvas(slot)
+        x0, y0, x1, y1 = slot["bbox"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        photo, duration = frames[index % len(frames)]
+        item = self.canvas.create_image(cx, cy, image=photo)
+        slot["items"] = [item]
+        slot["gif_photo_ref"] = photo
+        if len(frames) > 1:
+            next_index = (index + 1) % len(frames)
+            slot["anim_job"] = self.win.after(
+                duration, lambda: self._animate_gif(capture_type, slot, state, frames, next_index)
+            )
 
     def _draw_success(self, slot):
         x0, y0, x1, y1 = slot["bbox"]

@@ -128,6 +128,18 @@ def main():
         cmd += ["--add-binary", f"{ffprobe_path}{os.pathsep}ffmpeg"]
     if icon_path:
         cmd += ["--icon", str(icon_path)]
+
+    # Bundles wink/assets/ (currently just the capture overlay's optional
+    # GIF files, see capture_overlay.py's ASSETS_DIR) into the exe if it
+    # exists. capture_overlay.py resolves ASSETS_DIR against
+    # sys._MEIPASS at runtime when frozen, which is exactly where
+    # PyInstaller extracts --add-data'd files to -- so anything dropped
+    # into wink/assets/ before running build.py just works, no further
+    # wiring needed.
+    assets_dir = HERE / "assets"
+    if assets_dir.exists():
+        cmd += ["--add-data", f"{assets_dir}{os.pathsep}assets"]
+
     cmd += [str(HERE / "wink.py")]
 
     print("Running:", " ".join(cmd))
