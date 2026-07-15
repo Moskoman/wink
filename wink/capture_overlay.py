@@ -83,10 +83,6 @@ class CaptureOverlay:
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
         self.win.configure(bg=BG_TRANSPARENT_KEY)
-        try:
-            self.win.attributes("-transparentcolor", BG_TRANSPARENT_KEY)
-        except tk.TclError:
-            logger.warning("This Tk build doesn't support -transparentcolor -- overlay won't be see-through.")
 
         width = MARGIN * 2 + DOT_SIZE * 3 + DOT_GAP * 2
         height = MARGIN * 2 + DOT_SIZE
@@ -106,6 +102,19 @@ class CaptureOverlay:
                 "linger_job": None,
                 "items": [],  # canvas item ids currently drawn for this slot -- cleared before every redraw
             }
+
+        # -transparentcolor has to be applied *after* the window's real
+        # HWND, geometry, and background are all actually realized on
+        # screen -- setting it right after Toplevel() (before there's any
+        # content) can silently fail to take effect on some systems,
+        # which is exactly what leaves the window rendering as a solid
+        # opaque block instead of a see-through one. update_idletasks()
+        # forces that realization first.
+        self.win.update_idletasks()
+        try:
+            self.win.attributes("-transparentcolor", BG_TRANSPARENT_KEY)
+        except tk.TclError:
+            logger.warning("This Tk build doesn't support -transparentcolor -- overlay won't be see-through.")
 
         _make_clickthrough(self.win)
 
