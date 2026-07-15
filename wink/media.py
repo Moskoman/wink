@@ -14,11 +14,26 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import time
 
 from paths import get_bundled_dir
 
 logger = logging.getLogger("wink")
+
+
+def _run_ffmpeg(cmd):
+    """subprocess.run() wrapper for ffmpeg invocations. On Windows,
+    ffmpeg.exe is a console-subsystem executable, so a plain
+    subprocess.run() call pops up a visible (briefly flashing) console
+    window every time -- even though we only want its captured
+    stdout/stderr, never an interactive window. CREATE_NO_WINDOW tells
+    Windows not to allocate a console for the child process at all. No-op
+    kwarg on other platforms, where this was never an issue."""
+    kwargs = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
 
 
 def get_ffmpeg_exe():
@@ -105,7 +120,7 @@ def prepare_for_anki(source_path, tmp_dir):
     ]
 
     logger.info("Encoding to WebM (VP9/Opus) for Anki compatibility...")
-    result = subprocess.run(encode_cmd, capture_output=True, text=True)
+    result = _run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         # Belt-and-suspenders against the same file-not-flushed-yet race
@@ -114,7 +129,7 @@ def prepare_for_anki(source_path, tmp_dir):
         # giving up for real.
         logger.warning("First encode attempt failed -- retrying once after a short delay: %s", result.stderr[-300:])
         time.sleep(1.0)
-        result = subprocess.run(encode_cmd, capture_output=True, text=True)
+        result = _run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg conversion failed:\n{result.stderr[-1000:]}")
@@ -142,12 +157,12 @@ def extract_audio(source_path, tmp_dir):
     encode_cmd = [ffmpeg_exe, "-y", "-i", source_path, "-vn", "-c:a", "libmp3lame", "-q:a", "2", mp3_path]
 
     logger.info("Extracting audio (mp3) for Anki...")
-    result = subprocess.run(encode_cmd, capture_output=True, text=True)
+    result = _run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         logger.warning("First audio extraction attempt failed -- retrying once after a short delay: %s", result.stderr[-300:])
         time.sleep(1.0)
-        result = subprocess.run(encode_cmd, capture_output=True, text=True)
+        result = _run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg audio extraction failed:\n{result.stderr[-1000:]}")
@@ -218,11 +233,11 @@ def extract_thumbnail(source_path, tmp_dir):
         "-vf", "select=eq(n\\,9)", "-vframes", "1", "-q:v", "3",
         thumb_path,
     ]
-    result = subprocess.run(primary_cmd, capture_output=True, text=True)
+    result = _run_ffmpeg(primary_cmd)
 
     if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
         fallback_cmd = [ffmpeg_exe, "-y", "-i", source_path, "-vframes", "1", "-q:v", "3", thumb_path]
-        result = subprocess.run(fallback_cmd, capture_output=True, text=True)
+        result = _run_ffmpeg(fallback_cmd)
         if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
             logger.warning("Could not extract a thumbnail, continuing without a poster: %s", result.stderr[-300:])
             return None

@@ -361,6 +361,9 @@ class WinkWindow:
         ttk.Label(meta_row, text="  ·  ", style="PanelMuted.TLabel").pack(side="left")
         ttk.Label(meta_row, textvariable=self.id_var, style="PanelMuted.TLabel").pack(side="left")
 
+        self.modified_var = tk.StringVar(value="Modified: --")
+        ttk.Label(text_col, textvariable=self.modified_var, style="PanelMuted.TLabel").pack(anchor="w", pady=(2, 0))
+
         refresh_lbl = tk.Label(info_row, text="⟳", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 14), cursor="hand2")
         refresh_lbl.pack(side="right", anchor="e")
         refresh_lbl.bind("<Button-1>", lambda _e: self.refresh_last_card(self.cfg))
@@ -428,6 +431,7 @@ class WinkWindow:
             self.deck_var.set("Deck: --")
             self.type_var.set("Type: --")
             self.id_var.set("ID: --")
+            self.modified_var.set("Modified: --")
             self._set_poster_placeholder()
             return
         self.last_note_id = info["note_id"]
@@ -435,6 +439,7 @@ class WinkWindow:
         self.deck_var.set(f"Deck: {info['deck']}")
         self.type_var.set(f"Type: {info['model']}")
         self.id_var.set(f"ID: {info['note_id']}")
+        self.modified_var.set(f"Modified: {info.get('modified', '--')}")
         if info.get("poster_bytes"):
             self._set_poster_image(info["poster_bytes"])
         else:
@@ -877,6 +882,7 @@ class SettingsDialog(tk.Toplevel):
         self._section("Anki")
         self.anki_field_var = self._field("Video field", cfg["anki_field"])
         self.anki_poster_var = self._field("Poster field", cfg["anki_poster_field"])
+        self.anki_picture_var = self._field("Picture field", cfg.get("anki_picture_field", "Picture"))
         self.anki_audio_var = self._field("Audio field", cfg["anki_audio_field"])
         self.lookback_var = self._field("Lookback (days)", cfg["lookback_days"])
         self.anki_url_var = self._field("AnkiConnect URL", cfg["anki_connect_url"])
@@ -935,6 +941,7 @@ class SettingsDialog(tk.Toplevel):
             new_cfg["max_record_seconds"] = int(self.max_seconds_var.get())
             new_cfg["anki_field"] = self.anki_field_var.get().strip() or "Video"
             new_cfg["anki_poster_field"] = self.anki_poster_var.get().strip()
+            new_cfg["anki_picture_field"] = self.anki_picture_var.get().strip()
             new_cfg["anki_audio_field"] = self.anki_audio_var.get().strip()
             new_cfg["lookback_days"] = int(self.lookback_var.get())
             new_cfg["anki_connect_url"] = self.anki_url_var.get().strip() or "http://127.0.0.1:8765"
