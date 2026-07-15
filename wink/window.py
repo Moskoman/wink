@@ -141,46 +141,93 @@ def _fix_taskbar_visibility(root):
     Alt-Tab on Windows by default. This is the standard workaround: strip
     WS_EX_TOOLWINDOW and add WS_EX_APPWINDOW on the underlying HWND, then
     briefly withdraw/deiconify to force the taskbar to pick it up.
-    Best-effort -- worth having, not worth crashing the app over."""
+
+    Two things make this fragile in practice, both handled here:
+
+    1. Timing -- the native HWND may not exist yet (or may not be fully
+       realized) if this runs synchronously during __init__, before the
+       window has ever been drawn. We force realization with
+       update_idletasks() first and require winfo_exists()/winfo_id() to
+       be sane before touching anything.
+    2. GetParent(root.winfo_id()) can return 0 -- with overrideredirect(True),
+       Tk sometimes skips creating the usual decorative wrapper HWND, so
+       there's no "parent" to find. When that happens we fall back to
+       operating on root.winfo_id() directly. Win32 calls on a null/invalid
+       handle fail silently (return 0, no exception), so without this
+       fallback the whole fix can silently no-op -- which is exactly what
+       was happening before this fix.
+
+    Best-effort -- worth having, not worth crashing the app over, but now
+    logs at each step so a real failure shows up in wink.log instead of
+    disappearing quietly."""
     if sys.platform != "win32":
         return
     try:
         import ctypes
 
+        root.update_idletasks()
+
         GWL_EXSTYLE = -20
         WS_EX_APPWINDOW = 0x00040000
         WS_EX_TOOLWINDOW = 0x00000080
 
-        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
-        style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        style = (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
-        ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        user32 = ctypes.windll.user32
+        raw_id = root.winfo_id()
+        hwnd = user32.GetParent(raw_id)
+        if not hwnd:
+            logger.info("Taskbar fix: GetParent returned 0 -- using the window's own HWND instead.")
+            hwnd = raw_id
+        if not hwnd:
+            logger.warning("Taskbar fix: no usable HWND yet (window not realized) -- skipping.")
+            return
+
+        ctypes.set_last_error(0)
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        new_style = (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        result = user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+        err = ctypes.get_last_error()
+        if result == 0 and err != 0:
+            logger.warning("Taskbar fix: SetWindowLongW failed (hwnd=%s, error=%s).", hwnd, err)
+            return
+
+        logger.info("Taskbar fix applied (hwnd=%s, style 0x%x -> 0x%x).", hwnd, style, new_style)
         root.withdraw()
-        root.after(10, root.deiconify)
+        root.after(50, root.deiconify)
     except Exception as e:
         logger.warning("Could not adjust taskbar visibility for the custom title bar: %s", e)
 
 
 def _detect_obs_settings():
     """Reads OBS's own WebSocket server config (port + password) straight
-    from its plugin config file, if it exists. Returns (port, password),
-    either of which may be None -- and both are None if OBS's WebSocket
-    server has never been configured (the file doesn't exist until you've
-    opened WebSocket Server Settings in OBS at least once). Read-only --
-    see design notes in TROUBLESHOOTING.md for why Wink doesn't write to
-    this file."""
+    from its plugin config file, if it exists. Returns (port, password,
+    checked_path, error) -- port/password may be None even on success (a
+    key simply wasn't in the file yet), checked_path is always the path we
+    looked at (useful for the "not found" message), and error holds a
+    short description if something went wrong reading/parsing the file.
+
+    This is the standard obs-websocket v5 (bundled with OBS 28+) location,
+    verified directly against obs-websocket's own source (src/Config.cpp:
+    module config path + PARAM_PORT="server_port"/PARAM_PASSWORD=
+    "server_password" keys). The one case this can't handle: **portable**
+    OBS installs, which keep all of their config (including plugin_config)
+    next to the OBS install folder instead of under %APPDATA% -- there's
+    no reliable way to locate that from here without knowing where OBS was
+    extracted, so portable-mode users need to type the port/password in
+    manually (see OBS's own Tools > WebSocket Server Settings dialog)."""
     appdata = os.environ.get("APPDATA")
     if not appdata:
-        return None, None
+        return None, None, None, "%APPDATA% is not set in this process's environment"
     path = pathlib.Path(appdata) / "obs-studio" / "plugin_config" / "obs-websocket" / "config.json"
     if not path.exists():
-        return None, None
+        logger.info("Detect from OBS: no file at %s", path)
+        return None, None, str(path), None
     try:
         data = json.loads(path.read_text())
-        return data.get("server_port"), data.get("server_password")
+        logger.info("Detect from OBS: read %s (keys: %s)", path, sorted(data.keys()))
+        return data.get("server_port"), data.get("server_password"), str(path), None
     except Exception as e:
         logger.warning("Could not read OBS's WebSocket config at %s: %s", path, e)
-        return None, None
+        return None, None, str(path), str(e)
 
 
 class WinkWindow:
@@ -199,12 +246,18 @@ class WinkWindow:
         self.root.bind("<Unmap>", self._on_unmap)
 
         build_titlebar(self.root, f"Wink v{version}", on_close=self._hide_to_tray, on_minimize=self._hide_to_tray)
-        _fix_taskbar_visibility(self.root)
 
         self.body = tk.Frame(self.root, bg=BG)
         self.body.pack(fill="both", expand=True)
 
         self._build_layout()
+
+        # Deferred rather than called inline here -- the native HWND needs
+        # the window to actually be drawn/realized first (see
+        # _fix_taskbar_visibility's docstring), which a same-tick call
+        # can't guarantee even with update_idletasks().
+        self.root.after(150, lambda: _fix_taskbar_visibility(self.root))
+
         self.root.after(100, self._poll_queue)
 
     def _build_layout(self):
@@ -413,8 +466,29 @@ class SettingsDialog(tk.Toplevel):
         self.update_idletasks()
         self.geometry(f"420x{self.winfo_reqheight()}")
 
-        self.grab_set()
-        self.focus_set()
+        # grab_set() before the window is actually visible on screen can
+        # hang the whole event loop waiting on the window manager --
+        # especially likely with overrideredirect(True), which skips the
+        # usual native map/decorate sequence. wait_visibility() blocks
+        # (safely, still processing events) until the window is really
+        # drawn, which is what was missing here -- without it, clicking
+        # Settings could freeze the app.
+        self.deiconify()
+        self.wait_visibility()
+        self.lift()
+        try:
+            self.grab_set()
+        except tk.TclError as e:
+            logger.warning("Could not grab input for the Settings dialog (continuing without a modal grab): %s", e)
+        # focus_set() only sets Tk's internal focus model -- with
+        # overrideredirect(True) (a borderless popup-style window), Windows
+        # can leave real OS-level keyboard focus on the parent window even
+        # though Tk thinks this dialog has it. Clicking a field then looks
+        # like it worked (a cursor may even appear) but typed keys go
+        # nowhere, since the OS is routing them elsewhere. focus_force()
+        # explicitly forces OS-level window activation, which is what was
+        # actually missing here.
+        self.focus_force()
 
     def _section(self, text):
         ttk.Label(self.body, text=text, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
@@ -496,9 +570,17 @@ class SettingsDialog(tk.Toplevel):
         self._pw_entry.config(show="" if self._show_pw_var.get() else "*")
 
     def _detect_from_obs(self):
-        port, password = _detect_obs_settings()
+        port, password, checked_path, error = _detect_obs_settings()
+        if error:
+            self._detect_status_var.set(f"Couldn't read OBS's config: {error}")
+            return
         if port is None and password is None:
-            self._detect_status_var.set("Not found -- open WebSocket Server Settings in OBS once, then try again.")
+            self._detect_status_var.set(
+                f"Not found at {checked_path}. If OBS has never had WebSocket Server Settings "
+                "opened, open it once in OBS and try again. If you're running a portable copy "
+                "of OBS, its config lives next to the OBS folder instead -- type the port/password "
+                "in above (shown in OBS's own Tools > WebSocket Server Settings dialog)."
+            )
             return
         if port is not None:
             self.obs_port_var.set(str(port))
