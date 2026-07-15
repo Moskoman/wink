@@ -31,6 +31,7 @@ DEFAULT_CONFIG = {
     "max_record_seconds": 60,
     "anki_field": "Video",
     "anki_poster_field": "VideoPoster",
+    "anki_picture_field": "Picture",
     "anki_audio_field": "Audio",
     "lookback_days": 2,
     "anki_connect_url": "http://127.0.0.1:8765",
