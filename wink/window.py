@@ -499,6 +499,128 @@ class WinkWindow:
         self.root.mainloop()
 
 
+class ShortcutCapture:
+    """A click-to-record hotkey field, styled like a single input box
+    (replaces the old separate Ctrl/Alt/Shift checkboxes + key-letter
+    entry). Click it, then press the combo you want directly -- no typing
+    into a text box:
+
+      - Empty: "Click here and press key to record"
+      - Mid-capture (modifiers held, waiting for the final key):
+        "Ctrl+Shift+" -- updates live as you hold/release modifiers
+      - Set: the finalized combo, e.g. "Ctrl+Shift+X"
+
+    Capture uses Tk's own KeyPress/KeyRelease events on this widget (it
+    takes real keyboard focus via focus_set() when clicked), not the
+    global `keyboard` library hooks Wink uses elsewhere -- those are for
+    when the app *doesn't* have focus, which is the opposite of what's
+    needed here. Escape cancels back to the previous value; clicking
+    away (FocusOut) while still mid-capture does the same."""
+
+    MODIFIER_KEYSYMS = {
+        "Control_L": "ctrl", "Control_R": "ctrl",
+        "Shift_L": "shift", "Shift_R": "shift",
+        "Alt_L": "alt", "Alt_R": "alt",
+    }
+
+    def __init__(self, parent, hk):
+        self.value = dict(hk)
+        self._listening = False
+        self._held = set()
+
+        self.widget = tk.Label(
+            parent, bg=BG_INPUT, fg=FG, font=("Segoe UI", 9),
+            anchor="w", padx=8, pady=5, cursor="hand2", takefocus=1,
+            highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT,
+        )
+        self._render_idle()
+
+        self.widget.bind("<Button-1>", self._start_listening)
+        self.widget.bind("<KeyPress>", self._on_key_press)
+        self.widget.bind("<KeyRelease>", self._on_key_release)
+        self.widget.bind("<FocusOut>", self._on_focus_out)
+
+    def pack(self, **kwargs):
+        self.widget.pack(**kwargs)
+
+    def get(self):
+        return dict(self.value)
+
+    @staticmethod
+    def _combo_label(hk):
+        parts = []
+        if hk.get("ctrl"):
+            parts.append("Ctrl")
+        if hk.get("alt"):
+            parts.append("Alt")
+        if hk.get("shift"):
+            parts.append("Shift")
+        key = hk.get("key") or ""
+        parts.append(key.upper() if len(key) == 1 else key.capitalize())
+        return "+".join(parts)
+
+    def _render_idle(self):
+        if self.value.get("key"):
+            self.widget.config(text=self._combo_label(self.value), fg=FG)
+        else:
+            self.widget.config(text="Click here and press key to record", fg=FG_MUTED)
+
+    def _render_listening(self):
+        parts = [m.capitalize() for m in ("ctrl", "alt", "shift") if m in self._held]
+        text = "+".join(parts)
+        text = (text + "+") if text else "Press keys..."
+        self.widget.config(text=text, fg=ACCENT)
+
+    def _start_listening(self, _event=None):
+        self._listening = True
+        self._held = set()
+        self.widget.focus_set()
+        _force_foreground(self.widget.winfo_toplevel())
+        self._render_listening()
+
+    def _on_key_press(self, event):
+        if not self._listening:
+            return "break"
+        keysym = event.keysym
+        if keysym == "Escape":
+            self._listening = False
+            self._render_idle()
+            return "break"
+        mod = self.MODIFIER_KEYSYMS.get(keysym)
+        if mod:
+            self._held.add(mod)
+            self._render_listening()
+            return "break"
+        # Any non-modifier key finalizes the combo. len(keysym) == 1 for
+        # ordinary printable keys ("x", "1", ...); longer keysyms are named
+        # keys ("F1", "space", "Escape" already handled above) -- lowercase
+        # either way to match the `keyboard` library's naming convention.
+        key = keysym.lower()
+        self.value = {
+            "ctrl": "ctrl" in self._held,
+            "alt": "alt" in self._held,
+            "shift": "shift" in self._held,
+            "key": key,
+        }
+        self._listening = False
+        self._render_idle()
+        return "break"
+
+    def _on_key_release(self, _event):
+        # Deliberately not removing from self._held on release -- capture
+        # is meant to read as "hold these, then tap the key", and the
+        # live "Ctrl+Shift+" display should stay put while the user is
+        # still in the middle of pressing the combo, not flicker as they
+        # naturally release modifiers in a different order than they
+        # pressed them.
+        return "break"
+
+    def _on_focus_out(self, _event):
+        if self._listening:
+            self._listening = False
+            self._render_idle()
+
+
 class SettingsDialog(tk.Toplevel):
     """OBS connection (with a "Detect from OBS" shortcut), all three
     hotkeys, and Anki fields -- everything that used to require
@@ -554,15 +676,17 @@ class SettingsDialog(tk.Toplevel):
         # own for an overrideredirect popup on Windows -- go straight to
         # the Win32 APIs as well (see _force_foreground's docstring).
         _force_foreground(self)
-        # Belt-and-suspenders: also re-assert foreground focus on the
-        # first click anywhere in the dialog, in case the initial call
-        # above raced with the window still finishing its native setup.
-        # Unbinds itself after firing once so it doesn't fight normal
-        # clicking/typing afterward.
-        def _reassert_focus_once(_event):
-            _force_foreground(self)
-            self.unbind("<Button-1>")
-        self.bind("<Button-1>", _reassert_focus_once)
+        # This needs to keep firing for the dialog's whole lifetime, not
+        # just once: if the app loses OS focus (click another app,
+        # alt-tab away) and the user clicks back into this dialog, Tk's
+        # own click-to-focus behavior doesn't reliably restore real OS
+        # keyboard focus for an overrideredirect popup -- clicking looks
+        # like it worked but typing does nothing, every time, until we
+        # force it again. So: re-assert on every click, and also on Tk's
+        # own FocusIn event as a second trigger (fires sometimes even
+        # when the raw click path doesn't).
+        self.bind("<Button-1>", lambda _e: _force_foreground(self))
+        self.bind("<FocusIn>", lambda _e: _force_foreground(self))
 
     def _section(self, text):
         ttk.Label(self.body, text=text, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
@@ -576,20 +700,13 @@ class SettingsDialog(tk.Toplevel):
         entry.pack(side="left", fill="x", expand=True)
         return var
 
-    def _hotkey_row(self, label, hk):
+    def _shortcut_row(self, label, hk):
         row = ttk.Frame(self.body)
         row.pack(fill="x", padx=16, pady=3)
         ttk.Label(row, text=label, width=16).pack(side="left")
-        ctrl_var = tk.BooleanVar(value=hk["ctrl"])
-        alt_var = tk.BooleanVar(value=hk["alt"])
-        shift_var = tk.BooleanVar(value=hk["shift"])
-        ttk.Checkbutton(row, text="Ctrl", variable=ctrl_var).pack(side="left")
-        ttk.Checkbutton(row, text="Alt", variable=alt_var).pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(row, text="Shift", variable=shift_var).pack(side="left", padx=(6, 0))
-        ttk.Label(row, text="+").pack(side="left", padx=(6, 2))
-        key_var = tk.StringVar(value=hk["key"])
-        ttk.Entry(row, textvariable=key_var, width=3).pack(side="left")
-        return {"ctrl": ctrl_var, "alt": alt_var, "shift": shift_var, "key": key_var}
+        capture = ShortcutCapture(row, hk)
+        capture.pack(side="left", fill="x", expand=True)
+        return capture
 
     def _build_form(self):
         cfg = self.cfg
@@ -618,9 +735,9 @@ class SettingsDialog(tk.Toplevel):
         )
 
         self._section("Hotkeys (hold Video/Audio to record, press Screenshot)")
-        self.video_hk = self._hotkey_row("Video", cfg["hotkey_video"])
-        self.audio_hk = self._hotkey_row("Audio", cfg["hotkey_audio"])
-        self.shot_hk = self._hotkey_row("Screenshot", cfg["hotkey_screenshot"])
+        self.video_shortcut = self._shortcut_row("Video", cfg["hotkey_video"])
+        self.audio_shortcut = self._shortcut_row("Audio", cfg["hotkey_audio"])
+        self.shot_shortcut = self._shortcut_row("Screenshot", cfg["hotkey_screenshot"])
 
         self._section("Anki")
         self.anki_field_var = self._field("Video field", cfg["anki_field"])
@@ -674,17 +791,6 @@ class SettingsDialog(tk.Toplevel):
             self.obs_password_var.set(password)
         self._detect_status_var.set("Detected from OBS's own config.")
 
-    def _read_hotkey(self, hk_vars):
-        key = hk_vars["key"].get().strip().lower()
-        if not key:
-            raise ValueError("a hotkey's key can't be empty")
-        return {
-            "ctrl": hk_vars["ctrl"].get(),
-            "alt": hk_vars["alt"].get(),
-            "shift": hk_vars["shift"].get(),
-            "key": key[0],
-        }
-
     def _save(self):
         new_cfg = dict(self.cfg)
         try:
@@ -700,9 +806,9 @@ class SettingsDialog(tk.Toplevel):
             new_cfg["close_to_tray"] = self.close_to_tray_var.get()
             new_cfg["minimize_to_tray"] = self.minimize_to_tray_var.get()
 
-            video_hk = self._read_hotkey(self.video_hk)
-            audio_hk = self._read_hotkey(self.audio_hk)
-            shot_hk = self._read_hotkey(self.shot_hk)
+            video_hk = self.video_shortcut.get()
+            audio_hk = self.audio_shortcut.get()
+            shot_hk = self.shot_shortcut.get()
 
             combos = [("Video", video_hk), ("Audio", audio_hk), ("Screenshot", shot_hk)]
             for i in range(len(combos)):
