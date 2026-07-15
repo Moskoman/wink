@@ -30,6 +30,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import anki_client
+import obs_bundle
 from capture_overlay import CaptureOverlay
 
 logger = logging.getLogger("wink")
@@ -307,6 +308,27 @@ def _detect_obs_settings():
     except Exception as e:
         logger.warning("Could not read OBS's WebSocket config at %s: %s", path, e)
         return None, None, str(path), str(e)
+
+
+def _detect_existing_obs_installation():
+    """Lighter-weight than _detect_obs_settings(): just "does OBS appear
+    to be installed on this machine at all" (its top-level config folder
+    exists), regardless of whether WebSocket has ever specifically been
+    configured. _detect_obs_settings() answers a narrower question (has
+    WebSocket been set up) that isn't quite the same thing -- someone
+    could have OBS installed and have simply never opened its WebSocket
+    settings dialog, which would make _detect_obs_settings() report
+    "not found" even though a real install is sitting right there.
+
+    Used purely as an informational hint next to the own-install/Bundle
+    toggle in Settings -- not wired into an automatic default choice
+    (that's the still-deferred first-run wizard); this just lets someone
+    who already has OBS installed see that Wink noticed, rather than
+    silently guessing on their behalf."""
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return False
+    return (pathlib.Path(appdata) / "obs-studio").exists()
 
 
 class WinkWindow:
@@ -871,8 +893,8 @@ class SettingsDialog(tk.Toplevel):
     def _section(self, text):
         ttk.Label(self.body, text=text, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
 
-    def _field(self, label, value, show=None):
-        row = ttk.Frame(self.body)
+    def _field(self, label, value, show=None, parent=None):
+        row = ttk.Frame(parent if parent is not None else self.body)
         row.pack(fill="x", padx=16, pady=3)
         ttk.Label(row, text=label, width=16).pack(side="left")
         var = tk.StringVar(value=str(value))
@@ -928,10 +950,35 @@ class SettingsDialog(tk.Toplevel):
         cfg = self.cfg
 
         self._section("OBS connection")
-        self.obs_host_var = self._field("Host", cfg["obs_host"])
-        self.obs_port_var = self._field("Port", cfg["obs_port"])
 
-        pw_row = ttk.Frame(self.body)
+        self.obs_mode_var = tk.StringVar(value=cfg.get("obs_connection_mode", "own"))
+        mode_row = ttk.Frame(self.body)
+        mode_row.pack(fill="x", padx=16, pady=(0, 4))
+        ttk.Radiobutton(
+            mode_row, text="Use my own OBS installation", variable=self.obs_mode_var,
+            value="own", command=self._on_obs_mode_changed,
+        ).pack(anchor="w")
+        ttk.Radiobutton(
+            mode_row, text="Let Wink manage OBS for me (Bundle)", variable=self.obs_mode_var,
+            value="bundle", command=self._on_obs_mode_changed,
+        ).pack(anchor="w")
+
+        if _detect_existing_obs_installation():
+            ttk.Label(
+                self.body, text="OBS installation detected on this machine.", style="Muted.TLabel"
+            ).pack(anchor="w", padx=16, pady=(0, 4))
+
+        # "Own install" fields (host/port/password/Detect) and the
+        # "Bundle" status/setup controls live in their own frames so the
+        # whole group can be shown/hidden together based on obs_mode_var
+        # without rebuilding either one. Both get created here (only one
+        # ever packed at a time -- see _update_obs_mode_visibility) so
+        # their widgets exist upfront and just need to be shown/hidden.
+        self._obs_own_frame = ttk.Frame(self.body)
+        self.obs_host_var = self._field("Host", cfg["obs_host"], parent=self._obs_own_frame)
+        self.obs_port_var = self._field("Port", cfg["obs_port"], parent=self._obs_own_frame)
+
+        pw_row = ttk.Frame(self._obs_own_frame)
         pw_row.pack(fill="x", padx=16, pady=3)
         ttk.Label(pw_row, text="Password", width=16).pack(side="left")
         self.obs_password_var = tk.StringVar(value=cfg["obs_password"])
@@ -939,16 +986,37 @@ class SettingsDialog(tk.Toplevel):
         self._pw_entry.pack(side="left", fill="x", expand=True)
         self._show_pw_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            self.body, text="Show password", variable=self._show_pw_var, command=self._toggle_password
+            self._obs_own_frame, text="Show password", variable=self._show_pw_var, command=self._toggle_password
         ).pack(anchor="w", padx=16)
 
-        detect_row = ttk.Frame(self.body)
+        detect_row = ttk.Frame(self._obs_own_frame)
         detect_row.pack(fill="x", padx=16, pady=(6, 0))
         ttk.Button(detect_row, text="Detect from OBS", command=self._detect_from_obs).pack(side="left")
         self._detect_status_var = tk.StringVar(value="")
         ttk.Label(detect_row, textvariable=self._detect_status_var, style="Muted.TLabel", wraplength=260).pack(
             side="left", padx=(8, 0)
         )
+
+        self._obs_bundle_frame = ttk.Frame(self.body)
+        self._bundle_status_var = tk.StringVar(value="")
+        ttk.Label(
+            self._obs_bundle_frame, textvariable=self._bundle_status_var, style="Muted.TLabel", wraplength=380
+        ).pack(anchor="w", padx=16, pady=(0, 6))
+        self._bundle_setup_btn = ttk.Button(
+            self._obs_bundle_frame, text="Set up now", command=self._start_bundle_download
+        )
+        self._bundle_setup_btn.pack(anchor="w", padx=16)
+
+        # Fixed marker at the end of the OBS section -- toggling which
+        # of the two frames above is shown later (via the radio buttons)
+        # needs a stable `before=` reference, since pack() otherwise
+        # re-adds a re-shown frame at the *end* of the whole dialog's
+        # packing order instead of back where it belongs.
+        self._obs_section_end = ttk.Frame(self.body, height=0)
+        self._obs_section_end.pack(fill="x")
+
+        self._update_obs_mode_visibility()
+        self._poll_bundle_status()
 
         self._section("Hotkeys (hold Video/Audio to record, press Screenshot)")
         self.video_shortcut = self._shortcut_row("Video", cfg["hotkey_video"])
@@ -989,6 +1057,69 @@ class SettingsDialog(tk.Toplevel):
     def _toggle_password(self):
         self._pw_entry.config(show="" if self._show_pw_var.get() else "*")
 
+    def _update_obs_mode_visibility(self):
+        """Shows whichever of _obs_own_frame/_obs_bundle_frame matches
+        the current radio selection, hides the other. Always packs with
+        before=self._obs_section_end so the visible frame lands back in
+        its correct position in the dialog regardless of how many times
+        this has toggled back and forth -- pack() has no memory of where
+        a forgotten widget used to be, it just appends to the end unless
+        told otherwise."""
+        if self.obs_mode_var.get() == "bundle":
+            self._obs_own_frame.pack_forget()
+            self._obs_bundle_frame.pack(fill="x", before=self._obs_section_end)
+        else:
+            self._obs_bundle_frame.pack_forget()
+            self._obs_own_frame.pack(fill="x", before=self._obs_section_end)
+
+    def _on_obs_mode_changed(self):
+        self._update_obs_mode_visibility()
+        self._refresh_bundle_status_label()
+
+    def _refresh_bundle_status_label(self):
+        """Updates the Bundle-mode status label/button from the shared
+        obs_bundle.download_status -- called on a poll loop
+        (_poll_bundle_status) rather than only on user action, since a
+        download running in the background needs to update this label
+        on its own timeline, not just in response to a click."""
+        status = obs_bundle.download_status
+        if status.state == "downloading":
+            pct = f"{status.progress * 100:.0f}%" if status.progress is not None else "..."
+            self._bundle_status_var.set(f"Downloading OBS... {pct}")
+            self._bundle_setup_btn.config(state="disabled", text="Downloading...")
+        elif status.state == "unpacking":
+            self._bundle_status_var.set("Unpacking OBS...")
+            self._bundle_setup_btn.config(state="disabled", text="Setting up...")
+        elif status.state == "error":
+            self._bundle_status_var.set(f"Setup failed: {status.error}")
+            self._bundle_setup_btn.config(state="normal", text="Try again")
+        elif obs_bundle.find_bundled_obs_exe() is not None:
+            self._bundle_status_var.set("Bundled OBS is set up and ready.")
+            self._bundle_setup_btn.config(state="normal", text="Re-download")
+        else:
+            self._bundle_status_var.set(
+                "Wink will download and manage a private copy of OBS (about 300-500MB) so you "
+                "don't have to install or configure anything yourself."
+            )
+            self._bundle_setup_btn.config(state="normal", text="Set up now")
+
+    def _poll_bundle_status(self):
+        """Keeps the Bundle status label live while a download runs in
+        the background. Checks winfo_exists() and simply stops
+        rescheduling if the dialog has been closed -- self.after() on a
+        destroyed Toplevel raises, and there's nothing to update anyway;
+        the download itself (see obs_bundle.start_download_in_background)
+        keeps running regardless and updates the shared download_status,
+        so reopening Settings later still shows accurate progress."""
+        if not self.winfo_exists():
+            return
+        self._refresh_bundle_status_label()
+        self.after(300, self._poll_bundle_status)
+
+    def _start_bundle_download(self):
+        obs_bundle.start_download_in_background()
+        self._refresh_bundle_status_label()
+
     def _detect_from_obs(self):
         port, password, checked_path, error = _detect_obs_settings()
         if error:
@@ -1011,6 +1142,7 @@ class SettingsDialog(tk.Toplevel):
     def _save(self):
         new_cfg = dict(self.cfg)
         try:
+            new_cfg["obs_connection_mode"] = self.obs_mode_var.get()
             new_cfg["obs_host"] = self.obs_host_var.get().strip() or "localhost"
             new_cfg["obs_port"] = int(self.obs_port_var.get())
             new_cfg["obs_password"] = self.obs_password_var.get()
