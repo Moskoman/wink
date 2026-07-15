@@ -10,6 +10,9 @@ wink/dist/
 wink/build_assets/
 wink/Wink.spec
 
+# Post-commit auto-build log (see scripts/post-commit)
+scripts/post-commit-build.log
+
 # Archived / inactive components (not tracked)
 archive/
 

@@ -3,16 +3,30 @@
 # Installed via install_hooks.py -- .git/hooks isn't tracked by git itself,
 # so cloning this repo elsewhere won't pick this up automatically; that's
 # intentional (see install_hooks.py's docstring).
+#
+# Also writes everything to scripts/post-commit-build.log (gitignored),
+# in addition to stdout -- many git GUIs (VS Code, GitHub Desktop,
+# SourceTree, etc.) don't show hook output anywhere visible, so a commit
+# through one of those can look like the hook "did nothing" even when it
+# ran and built fine (or ran and failed). Check that log if dist/Wink.exe's
+# timestamp isn't updating and you're not committing from a terminal.
 
 ROOT="$(git rev-parse --show-toplevel)"
-echo "[wink] post-commit: building Wink.exe (this may take a minute)..."
+LOG="$ROOT/scripts/post-commit-build.log"
 
-( cd "$ROOT/wink" && python build.py )
-STATUS=$?
+{
+    echo "---- $(date) ----"
+    echo "[wink] post-commit: building Wink.exe (this may take a minute)..."
 
-if [ $STATUS -ne 0 ]; then
-    echo "[wink] post-commit: build failed (exit $STATUS) -- your commit is still fine, just dist/Wink.exe wasn't refreshed."
-fi
+    ( cd "$ROOT/wink" && python build.py )
+    STATUS=$?
+
+    if [ $STATUS -ne 0 ]; then
+        echo "[wink] post-commit: build failed (exit $STATUS) -- your commit is still fine, just dist/Wink.exe wasn't refreshed."
+    else
+        echo "[wink] post-commit: build succeeded."
+    fi
+} 2>&1 | tee -a "$LOG"
 
 # Never fail the commit itself over a build problem -- it already happened.
 exit 0
