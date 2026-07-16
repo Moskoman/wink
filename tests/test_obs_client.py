@@ -135,12 +135,13 @@ class _FakeStopResp:
 class FakeObsClient:
     def __init__(self, output_path):
         self._output_path = output_path
+        self.start_record_calls = 0
 
     def get_version(self):
         return type("V", (), {"obs_version": "30.0", "obs_web_socket_version": "5.0"})()
 
     def start_record(self):
-        pass
+        self.start_record_calls += 1
 
     def stop_record(self):
         return _FakeStopResp(self._output_path)
@@ -162,11 +163,14 @@ def make_recorder(output_path, card_sent_log, error_log):
         "anki_connect_url": "http://x",
     }
     r.client = FakeObsClient(output_path)
-    r.is_recording = False
+    # state IDLE == "connected, nothing in progress" -- is_recording and
+    # connected are both derived read-only properties now (see
+    # Recorder.is_recording/.connected), so they're set indirectly here
+    # via .state rather than assigned directly.
+    r.state = obs_client.RecorderState.IDLE
     r.active_mode = None
     r._corr_id = None
     r._screenshot_during_recording = False
-    r.connected = True
     r.safety_timer = None
     r.lock = threading.Lock()
     r.on_state_change = lambda state: None
@@ -363,3 +367,170 @@ def test_stop_with_missing_output_file_gives_specific_error(monkeypatch, tmp_pat
     r.stop(mode="video")
 
     assert errs and "isn't there" in errs[0]
+
+
+def test_stop_success_clears_active_mode_and_corr_id(monkeypatch, fake_output_file):
+    # _finish_capture() is the one place that's supposed to reset these --
+    # confirms it actually ran (vs. e.g. an early return skipping it).
+    media_calls, capture_calls, screenshot_calls = [], [], []
+    _patch_media_and_anki(monkeypatch, media_calls, capture_calls, screenshot_calls)
+
+    card_sent, errs = [], []
+    r = make_recorder(fake_output_file, card_sent, errs)
+    r.start(mode="video")
+    r.stop(mode="video")
+
+    assert r.active_mode is None
+    assert r._corr_id is None
+    assert r.state == obs_client.RecorderState.IDLE
+
+
+# ---------------------------------------------------------------------------
+# Recorder state machine (RecorderState / _transition / connect / start
+# rejecting a busy Recorder)
+# ---------------------------------------------------------------------------
+
+def test_transition_moves_between_legal_states():
+    r = obs_client.Recorder.__new__(obs_client.Recorder)
+    r.state = obs_client.RecorderState.IDLE
+    changes = []
+    r.on_state_change = lambda state: changes.append(state)
+
+    r._transition(obs_client.RecorderState.RECORDING)
+
+    assert r.state == obs_client.RecorderState.RECORDING
+    assert changes == ["recording"]
+
+
+def test_transition_refuses_illegal_move_and_logs(monkeypatch):
+    # IDLE -> PROCESSING isn't in _TRANSITIONS (processing is only ever
+    # entered from RECORDING, once stop() has a real file in hand) -- a
+    # caller mistakenly requesting it must be refused, not silently applied.
+    r = obs_client.Recorder.__new__(obs_client.Recorder)
+    r.state = obs_client.RecorderState.IDLE
+    changes = []
+    r.on_state_change = lambda state: changes.append(state)
+    errors_logged = []
+    monkeypatch.setattr(obs_client.logger, "error", lambda *a, **k: errors_logged.append(a))
+
+    r._transition(obs_client.RecorderState.PROCESSING)
+
+    assert r.state == obs_client.RecorderState.IDLE  # unchanged
+    assert changes == []  # on_state_change never fired for a refused move
+    assert errors_logged  # the refusal was logged
+
+
+def test_connect_refuses_while_recording():
+    r = obs_client.Recorder.__new__(obs_client.Recorder)
+    r.state = obs_client.RecorderState.RECORDING
+    r.client = "some-real-client-in-use"
+    r.lock = threading.Lock()
+    errs = []
+    r.on_error = lambda msg: errs.append(msg)
+
+    result = r.connect()
+
+    assert result is True  # still "connected" -- the guard didn't touch state
+    assert r.state == obs_client.RecorderState.RECORDING
+    assert r.client == "some-real-client-in-use"  # not swapped out
+    assert errs  # user gets a visible reason nothing happened
+
+
+def test_connect_refuses_while_processing():
+    r = obs_client.Recorder.__new__(obs_client.Recorder)
+    r.state = obs_client.RecorderState.PROCESSING
+    r.client = "some-real-client-in-use"
+    r.lock = threading.Lock()
+    r.on_error = lambda msg: None
+
+    r.connect()
+
+    assert r.state == obs_client.RecorderState.PROCESSING
+    assert r.client == "some-real-client-in-use"
+
+
+def test_connect_success_transitions_to_idle(monkeypatch):
+    r = obs_client.Recorder.__new__(obs_client.Recorder)
+    r.state = obs_client.RecorderState.DISCONNECTED
+    r.client = None
+    r.lock = threading.Lock()
+    r.cfg = {"obs_host": "localhost", "obs_port": 4455, "obs_password": ""}
+    r.on_error = lambda msg: None
+    changes = []
+    r.on_state_change = lambda state: changes.append(state)
+
+    fake_client = FakeObsClient("/tmp/whatever.mp4")
+    monkeypatch.setattr(obs_client.obs, "ReqClient", lambda **kwargs: fake_client)
+
+    result = r.connect()
+
+    assert result is True
+    assert r.state == obs_client.RecorderState.IDLE
+    assert r.client is fake_client
+    assert changes == ["idle"]
+
+
+def test_connect_failure_transitions_to_disconnected(monkeypatch):
+    r = obs_client.Recorder.__new__(obs_client.Recorder)
+    r.state = obs_client.RecorderState.DISCONNECTED
+    r.client = None
+    r.lock = threading.Lock()
+    r.cfg = {"obs_host": "localhost", "obs_port": 4455, "obs_password": ""}
+    r.on_error = lambda msg: None
+    changes = []
+    r.on_state_change = lambda state: changes.append(state)
+
+    def raise_connection_refused(**kwargs):
+        raise ConnectionRefusedError("OBS isn't running")
+    monkeypatch.setattr(obs_client.obs, "ReqClient", raise_connection_refused)
+
+    result = r.connect()
+
+    assert result is False
+    assert r.state == obs_client.RecorderState.DISCONNECTED
+    assert r.client is None
+    assert changes == ["disconnected"]
+
+
+def test_start_is_rejected_while_previous_capture_is_processing(monkeypatch, fake_output_file):
+    """The flagship test for stop()'s lock-release redesign: while a
+    previous video capture is still PROCESSING (encoding/attaching --
+    the slow part, now running with self.lock released), a second
+    start() call must be rejected immediately rather than blocking on
+    the lock and silently starting a fresh recording once the first one
+    finally finishes (the old behavior -- see start()'s docstring)."""
+    media_calls, capture_calls, screenshot_calls = [], [], []
+    _patch_media_and_anki(monkeypatch, media_calls, capture_calls, screenshot_calls)
+
+    reached_processing = threading.Event()
+    release_processing = threading.Event()
+    already_patched_prepare = obs_client.media.prepare_for_anki
+
+    def blocking_prepare(path, tmp_dir):
+        reached_processing.set()
+        assert release_processing.wait(timeout=5), "test deadlocked waiting to be released"
+        return already_patched_prepare(path, tmp_dir)
+    monkeypatch.setattr(obs_client.media, "prepare_for_anki", blocking_prepare)
+
+    card_sent, errs = [], []
+    r = make_recorder(fake_output_file, card_sent, errs)
+    r.start(mode="video")
+
+    stop_thread = threading.Thread(target=r.stop, kwargs={"mode": "video"})
+    stop_thread.start()
+    try:
+        assert reached_processing.wait(timeout=5), "stop() never reached the processing pipeline"
+        assert r.state == obs_client.RecorderState.PROCESSING
+
+        # The second hotkey press: must be rejected right away, not
+        # queued behind the lock.
+        r.start(mode="audio")
+
+        assert r.state == obs_client.RecorderState.PROCESSING  # unaffected
+        assert r.client.start_record_calls == 1  # start_record() was NOT called a second time
+    finally:
+        release_processing.set()
+        stop_thread.join(timeout=5)
+
+    assert r.state == obs_client.RecorderState.IDLE
+    assert card_sent == [42]  # only the original video capture's card
