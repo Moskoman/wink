@@ -1,14 +1,12 @@
-obsws-python>=1.7
 keyboard>=0.13.5
 requests>=2.31
 Pillow>=10.0
 pystray>=0.19
-# WASAPI loopback ("what you hear") audio capture for the experimental
-# ffmpeg_capture.py test hotkey -- see its module docstring. Windows-only
-# wheels; not needed by (and won't install cleanly outside) the shipped
-# app's actual target platform, but harmless to list here since Wink
-# itself is Windows-only already. NOTE: build.py doesn't yet have any
-# special PyInstaller hidden-import handling for this -- a frozen
-# Wink.exe build has NOT been verified to bundle it correctly yet, only
-# running from source (`python wink.py`) has been exercised.
+# WASAPI loopback ("what you hear") audio capture -- see
+# ffmpeg_capture.py's module docstring. Windows-only wheels; harmless to
+# list here since Wink itself is Windows-only already. NOTE: build.py
+# doesn't yet have any special PyInstaller hidden-import handling for
+# this -- a frozen Wink.exe build has NOT been verified to bundle it
+# correctly yet, only running from source (`python wink.py`) has been
+# exercised.
 PyAudioWPatch>=0.2.12.7

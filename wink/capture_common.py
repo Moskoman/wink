@@ -47,7 +47,7 @@ def _new_corr_id():
     return "cap-" + uuid.uuid4().hex[:8]
 
 
-def _attach_with_retry(fn, corr_id, max_attempts=_ATTACH_MAX_ATTEMPTS, base_delay=_ATTACH_BASE_DELAY):
+def _attach_with_retry(fn, corr_id, max_attempts=_ATTACH_MAX_ATTEMPTS, base_delay=_ATTACH_BASE_DELAY, seed_note_id=None):
     """Calls fn(note_id) -- a one-arg wrapper around
     anki_client.send_capture_to_anki/send_screenshot_as_poster, taking
     the note_id to pin to (None on the first attempt, which lets those
@@ -63,11 +63,21 @@ def _attach_with_retry(fn, corr_id, max_attempts=_ATTACH_MAX_ATTEMPTS, base_dela
     this capture to a DIFFERENT note than the one it was actually meant
     for would be a worse failure than just erroring out.
 
+    seed_note_id lets the very FIRST attempt start already pinned, rather
+    than None -- used by ffmpeg_capture.retry_pending_attachment() for a
+    manual re-insertion, where pending_attachments.py already recorded
+    which note_id (if any) the original, now-abandoned attempt had
+    resolved. Without this, a manual retry days later would re-resolve
+    "most recently modified" from scratch and could silently land on a
+    completely different note than the one the capture actually belonged
+    to. None (the default) preserves the original "resolve fresh" behavior
+    for a brand-new capture that's never been attempted before.
+
     A non-transient UserError (e.g. a misconfigured field name -- no
     amount of retrying fixes that) or any other/unrecognized exception (a
     "pipe" error -- a bug, not something a retry can help with) is not
     retried at all and propagates on the very first attempt."""
-    note_id = None
+    note_id = seed_note_id
     attempt = 0
     while True:
         attempt += 1

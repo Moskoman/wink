@@ -83,6 +83,20 @@ safely ignored rather than cutting the capture short. Screenshot doesn't
 touch that shared state at all, so it works regardless of what else is
 happening.
 
+### If a capture can't reach Anki
+
+Every capture's Anki attachment step is retried automatically a few times
+(with backoff) if the failure looks transient — Anki's collection being
+momentarily locked mid-sync, for example. If it still fails after those
+retries, the capture isn't dropped: it lands in a persistent queue, and a
+small amber warning badge appears at the bottom-right of your screen —
+visible even while Wink's window is minimized to the tray, since that's
+where it spends most of its time. Click the badge to open a dialog listing
+everything pending, with a **Retry** (re-runs the exact same processing a
+live capture would have used, starting from the raw file Wink saved) and
+**Discard** button per entry. Entries stay queued until you resolve them —
+there's no automatic expiry, so a failed capture never silently disappears.
+
 Why WebM/VP9/Opus for video specifically: VP9 and Opus are royalty-free
 codecs guaranteed to ship in every Chromium/QtWebEngine build without
 exception, which sidesteps the possibility of Anki's embedded video player
@@ -166,6 +180,13 @@ You can run Wink either way:
 - `tray.py` — the system tray icon and its menu (pystray).
 - `capture_overlay.py` — the small always-on-top overlay showing live
   per-type (video/audio/screenshot) capture status.
+- `pending_attachments.py` — persistent queue for captures whose automatic
+  Anki attachment exhausted its retries; keeps the raw file(s) so a manual
+  retry can re-run the same pipeline a live capture would have used.
+- `pending_overlay.py` — the always-on-top warning badge (bottom-right of
+  the screen) shown while anything is queued in `pending_attachments.py`.
+- `pending_dialog.py` — the dialog (opened by clicking the badge) listing
+  pending captures with Retry/Discard buttons and live retry progress.
 - `single_instance.py` — prevents two Wink processes from running (and
   fighting over the same hotkeys/devices/config.json) at once.
 - `logging_setup.py` — rotating log file (`wink.log`), console mirroring

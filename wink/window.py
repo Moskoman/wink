@@ -26,7 +26,9 @@ import tkinter as tk
 from tkinter import ttk
 
 import anki_client
+import pending_attachments
 from capture_overlay import CaptureOverlay
+from pending_overlay import PendingOverlay
 
 logger = logging.getLogger("wink")
 
@@ -320,6 +322,18 @@ class WinkWindow:
         # when the app quits (root.destroy() destroys its children too).
         self.capture_overlay = CaptureOverlay(self.root)
 
+        # Also lives for the app's whole lifetime, same reasoning as
+        # capture_overlay above -- a capture that exhausted its automatic
+        # retries (see pending_attachments.py) needs to be noticeable even
+        # while the main window is hidden in the tray, which is where
+        # Wink spends most of its time.
+        self.pending_overlay = PendingOverlay(self.root, on_click=self._open_pending_dialog)
+        # Picks up anything already queued from a previous session (a
+        # capture that failed, then Wink was closed before it got
+        # manually retried) -- without this the badge would only appear
+        # after the NEXT failure, silently hiding an already-pending one.
+        self._refresh_pending_badge()
+
         # Deferred rather than called inline here -- the native HWND needs
         # the window to actually be drawn/realized first (see
         # _fix_taskbar_visibility's docstring), which a same-tick call
@@ -454,6 +468,26 @@ class WinkWindow:
     def _open_settings(self):
         SettingsDialog(self.root, self.cfg, self._on_settings_dialog_saved)
 
+    def _refresh_pending_badge(self):
+        """Tk-thread only. Re-reads pending_attachments.py's queue and
+        updates the overlay badge's visibility/count to match. Cheap
+        (a small JSON file read), so it's fine to call this eagerly
+        rather than threading the count through the message queue -- see
+        push_pending_changed()."""
+        try:
+            count = pending_attachments.count_pending()
+        except Exception as e:
+            logger.warning("Could not read the pending re-insertion queue: %s", e)
+            count = 0
+        self.pending_overlay.set_count(count)
+
+    def _open_pending_dialog(self):
+        """Opens the pending re-insertion dialog -- deferred import (see
+        pending_dialog.py's module docstring for why this isn't a
+        top-of-file import)."""
+        from pending_dialog import PendingDialog
+        PendingDialog(self.root, self.cfg, on_change=self._refresh_pending_badge)
+
     def _on_settings_dialog_saved(self, new_cfg):
         self.cfg = new_cfg
         self._apply_always_on_top()
@@ -530,6 +564,16 @@ class WinkWindow:
     def push_capture_state(self, capture_type, state):
         self._queue.put(("capture_state", (capture_type, state)))
 
+    def push_pending_changed(self):
+        """Called from any thread (specifically ffmpeg_capture.Recorder's
+        on_pending_change callback) whenever a capture is added to or
+        removed from pending_attachments.py's queue. Just a nudge -- the
+        actual re-count happens on the Tk thread in _refresh_pending_badge,
+        since pending_attachments.count_pending() itself is cheap (a small
+        JSON file read) and there's no need to pass the count through the
+        queue when re-reading it directly is simpler."""
+        self._queue.put(("pending_changed", None))
+
     def request_show(self):
         self._queue.put(("show", None))
 
@@ -569,6 +613,8 @@ class WinkWindow:
                 elif kind == "capture_state":
                     capture_type, state = payload
                     self.capture_overlay.set_state(capture_type, state)
+                elif kind == "pending_changed":
+                    self._refresh_pending_badge()
                 elif kind == "last_card":
                     self.set_last_card(payload)
                 elif kind == "show":

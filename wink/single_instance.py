@@ -7,9 +7,10 @@ icon, or global hotkey. Running two instances was possible before this
 existed, and genuinely dangerous: both would register the exact same
 global hotkeys (the second registration doesn't fail, it just means
 whichever process's hook fires first "wins" unpredictably), both could
-try to drive the same OBS recording output, and both would load/save
-the same config.json out from under each other. None of that fails
-loudly -- it just produces confusing, hard-to-reproduce misbehavior.
+try to drive independent ddagrab/WASAPI captures against the same
+devices at once, and both would load/save the same config.json out from
+under each other. None of that fails loudly -- it just produces
+confusing, hard-to-reproduce misbehavior.
 
 Two mechanisms working together:
 

@@ -28,6 +28,7 @@ import os
 
 import errors
 import ffmpeg_capture
+import pytest
 
 
 # ---------------------------------------------------------------------------
@@ -387,3 +388,184 @@ def test_emit_capture_state_audio_does_not_mirror_onto_video():
     rec = ffmpeg_capture.Recorder({}, on_capture_state=lambda ct, st: seen.append((ct, st)))
     rec._emit_capture_state("audio", "capturing")
     assert seen == [("audio", "capturing")]
+
+
+# ---------------------------------------------------------------------------
+# Recorder.stop()/capture_screenshot() -- queuing a failed capture for
+# manual re-insertion once _process_*_capture's own automatic retries
+# (capture_common._attach_with_retry) are exhausted. See
+# pending_attachments.py and this module's retry_pending_attachment().
+# ---------------------------------------------------------------------------
+
+def test_stop_failure_queues_pending_attachment_for_video_mode(monkeypatch, tmp_path):
+    video_path = tmp_path / "video.mp4"
+    audio_path = tmp_path / "audio.wav"
+    video_path.write_bytes(b"video-bytes")
+    audio_path.write_bytes(b"audio-bytes")
+
+    def _fake_process_video_capture(*args, **kwargs):
+        raise RuntimeError("Video encode failed: boom")
+    monkeypatch.setattr(ffmpeg_capture, "_process_video_capture", _fake_process_video_capture)
+
+    added = []
+    monkeypatch.setattr(ffmpeg_capture.pending_attachments, "add_pending",
+                         lambda *a, **k: added.append((a, k)))
+
+    pending_changes = []
+    rec = ffmpeg_capture.Recorder({}, on_pending_change=lambda: pending_changes.append(True))
+    rec.state = ffmpeg_capture._CaptureState.RECORDING
+    rec.active_mode = "video"
+    rec._corr_id = "cap-videofail1"
+    rec._tmp_dir = str(tmp_path)
+    rec._video_path = str(video_path)
+    rec._audio_path = str(audio_path)
+    rec._video_handle = None
+    rec._audio_capture = _FakeStoppableAudio()
+    rec._screenshot_during_recording = False
+
+    rec.stop(mode="video")
+
+    assert len(added) == 1
+    args, kwargs = added[0]
+    corr_id, mode, error, files = args[0], args[1], args[2], args[3]
+    assert corr_id == "cap-videofail1"
+    assert mode == "video"
+    assert "boom" in error
+    assert files == {"video_path": str(video_path), "audio_path": str(audio_path)}
+    assert kwargs["meta"]["skip_auto_poster"] is False
+    assert pending_changes == [True]
+    assert rec.state == ffmpeg_capture._CaptureState.IDLE
+
+
+def test_stop_failure_queues_pending_attachment_for_audio_mode(monkeypatch, tmp_path):
+    audio_path = tmp_path / "audio.wav"
+    audio_path.write_bytes(b"audio-bytes")
+
+    def _fake_process_audio_capture(*args, **kwargs):
+        raise RuntimeError("Audio extraction failed: boom")
+    monkeypatch.setattr(ffmpeg_capture, "_process_audio_capture", _fake_process_audio_capture)
+
+    added = []
+    monkeypatch.setattr(ffmpeg_capture.pending_attachments, "add_pending",
+                         lambda *a, **k: added.append((a, k)))
+
+    rec = ffmpeg_capture.Recorder({}, on_pending_change=lambda: None)
+    rec.state = ffmpeg_capture._CaptureState.RECORDING
+    rec.active_mode = "audio"
+    rec._corr_id = "cap-audiofail1"
+    rec._tmp_dir = str(tmp_path)
+    rec._video_path = None
+    rec._audio_path = str(audio_path)
+    rec._video_handle = None
+    rec._audio_capture = _FakeStoppableAudio()
+    rec._screenshot_during_recording = False
+
+    rec.stop(mode="audio")
+
+    assert len(added) == 1
+    args, kwargs = added[0]
+    assert args[1] == "audio"
+    assert args[3] == {"audio_path": str(audio_path)}
+    assert kwargs["meta"] == {}  # audio mode has no mux-timing metadata to save
+
+
+def test_capture_screenshot_failure_queues_pending_attachment(monkeypatch, tmp_path):
+    rec = ffmpeg_capture.Recorder({})
+    assert rec.state == ffmpeg_capture._CaptureState.IDLE  # idle -- takes the fresh-capture fallback path
+
+    def _fake_single_frame(tmp_dir, corr_id):
+        path = os.path.join(tmp_dir, "screenshot.jpg")
+        with open(path, "wb") as f:
+            f.write(b"fresh-capture")
+        return path
+    monkeypatch.setattr(ffmpeg_capture, "_capture_single_frame", _fake_single_frame)
+
+    def _fake_process_screenshot_capture(*args, **kwargs):
+        raise RuntimeError("AnkiConnect unreachable")
+    monkeypatch.setattr(ffmpeg_capture, "_process_screenshot_capture", _fake_process_screenshot_capture)
+
+    added = []
+    monkeypatch.setattr(ffmpeg_capture.pending_attachments, "add_pending",
+                         lambda *a, **k: added.append((a, k)))
+
+    rec.capture_screenshot()
+
+    assert len(added) == 1
+    args, kwargs = added[0]
+    assert args[1] == "screenshot"
+    assert "AnkiConnect unreachable" in args[2]
+    assert list(args[3].keys()) == ["plain_path"]
+    assert args[3]["plain_path"] is not None  # the frame WAS captured -- only the attach itself failed
+
+
+class _FakeStoppableAudio:
+    def stop(self):
+        return 123.0
+
+
+# ---------------------------------------------------------------------------
+# retry_pending_attachment() -- manual re-insertion, re-running the exact
+# same pipeline a live capture would have used.
+# ---------------------------------------------------------------------------
+
+def test_retry_pending_attachment_screenshot_success_removes_entry(monkeypatch, tmp_path):
+    plain_src = tmp_path / "screenshot.jpg"
+    plain_src.write_bytes(b"jpeg-bytes")
+    entry = {
+        "corr_id": "cap-retryshot1", "mode": "screenshot", "note_id": 55,
+        "folder": str(tmp_path), "files": {"plain_path": "screenshot.jpg"}, "meta": {},
+    }
+
+    monkeypatch.setattr(ffmpeg_capture, "_process_screenshot_capture",
+                         lambda cfg, plain_path, tmp_dir, corr_id, seed_note_id=None: seed_note_id)
+
+    removed = []
+    monkeypatch.setattr(ffmpeg_capture.pending_attachments, "remove_pending", lambda corr_id: removed.append(corr_id))
+
+    note_id = ffmpeg_capture.retry_pending_attachment({}, entry)
+
+    assert note_id == 55  # pinned to the entry's already-known note_id
+    assert removed == ["cap-retryshot1"]
+
+
+def test_retry_pending_attachment_failure_updates_entry_and_reraises(monkeypatch, tmp_path):
+    plain_src = tmp_path / "screenshot.jpg"
+    plain_src.write_bytes(b"jpeg-bytes")
+    entry = {
+        "corr_id": "cap-retryshot2", "mode": "screenshot", "note_id": None,
+        "folder": str(tmp_path), "files": {"plain_path": "screenshot.jpg"}, "meta": {},
+    }
+
+    def _fake_process_screenshot_capture(cfg, plain_path, tmp_dir, corr_id, seed_note_id=None):
+        raise RuntimeError("still broken")
+    monkeypatch.setattr(ffmpeg_capture, "_process_screenshot_capture", _fake_process_screenshot_capture)
+
+    updated = []
+    monkeypatch.setattr(ffmpeg_capture.pending_attachments, "add_pending",
+                         lambda *a, **k: updated.append((a, k)))
+    removed = []
+    monkeypatch.setattr(ffmpeg_capture.pending_attachments, "remove_pending", lambda corr_id: removed.append(corr_id))
+
+    with pytest.raises(RuntimeError, match="still broken"):
+        ffmpeg_capture.retry_pending_attachment({}, entry)
+
+    assert removed == []  # left in the queue, not silently dropped
+    assert len(updated) == 1
+    args, kwargs = updated[0]
+    assert args[0] == "cap-retryshot2"
+    assert "still broken" in args[2]
+
+
+def test_retry_pending_attachment_missing_file_raises_without_running_pipeline(monkeypatch, tmp_path):
+    entry = {
+        "corr_id": "cap-retryshot3", "mode": "screenshot", "note_id": None,
+        "folder": str(tmp_path), "files": {"plain_path": None}, "meta": {},
+    }
+
+    def _should_not_be_called(*args, **kwargs):
+        raise AssertionError("_process_screenshot_capture should not run when the saved file is missing")
+    monkeypatch.setattr(ffmpeg_capture, "_process_screenshot_capture", _should_not_be_called)
+    monkeypatch.setattr(ffmpeg_capture.pending_attachments, "add_pending", lambda *a, **k: None)
+
+    with pytest.raises(RuntimeError, match="missing"):
+        ffmpeg_capture.retry_pending_attachment({}, entry)

@@ -73,7 +73,21 @@ Once a single muxed source file exists (Video/Everything) or a raw WAV
 (Audio), everything downstream is the same pipeline: media.
 prepare_for_anki / extract_thumbnail / extract_audio / make_poster_copy,
 and anki_client.send_capture_to_anki / send_screenshot_as_poster via
-capture_common._attach_with_retry / _toast_message.
+capture_common._attach_with_retry / _toast_message. That pipeline lives in
+_process_audio_capture() / _process_video_capture() /
+_process_screenshot_capture() below rather than inline in stop()/
+capture_screenshot(), specifically so retry_pending_attachment() can reuse
+the exact same code for a manual re-insertion later, instead of a second,
+separately-maintained "insert this file" path.
+
+If _attach_with_retry's own automatic retries are exhausted, the capture
+isn't just dropped: stop()/capture_screenshot() hand the raw file(s) off
+to pending_attachments.add_pending(), which moves them into a stable,
+persistent folder and records enough to retry later. window.py's pending-
+badge overlay and dialog are what surface that queue and let the user
+manually retry (or discard) each one -- see pending_attachments.py's
+module docstring for the full design and retry_pending_attachment() below
+for how a manual retry actually re-runs the pipeline.
 """
 
 import concurrent.futures
@@ -90,6 +104,7 @@ import wave
 
 import anki_client
 import media
+import pending_attachments
 from capture_common import _attach_with_retry, _new_corr_id, _toast_message
 from errors import UserError
 
@@ -405,6 +420,201 @@ class _WasapiLoopbackCapture:
         return self.start_ts
 
 
+def _process_audio_capture(cfg, audio_path, tmp_dir, corr_id, seed_note_id=None):
+    """Extracts+attaches an Audio-only capture. Shared by Recorder.stop()
+    (right after a live recording) and retry_pending_attachment() (a
+    manual re-insertion, re-run from the exact same raw audio.wav a live
+    capture would have started from) -- see this module's docstring.
+    Raises on failure; returns the resolved note_id on success."""
+    logger.info("[%s] stage=media-prep starting (audio-only).", corr_id)
+    if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+        raise RuntimeError("Audio capture produced no output -- see wink log for details.")
+    try:
+        mp3_path = media.extract_audio(audio_path, tmp_dir)
+    except Exception as e:
+        raise RuntimeError(f"Audio extraction failed: {e}") from e
+    logger.info("[%s] stage=media-prep done.", corr_id)
+    return _attach_with_retry(
+        lambda nid: anki_client.send_capture_to_anki(cfg, audio_path=mp3_path, note_id=nid, corr_id=corr_id),
+        corr_id, seed_note_id=seed_note_id,
+    )
+
+
+def _process_video_capture(cfg, mode, video_path, audio_path, video_start_ts, audio_start_ts,
+                            tmp_dir, corr_id, skip_auto_poster, seed_note_id=None, video_stderr_fn=None):
+    """Mux+encode+thumbnail+optional-audio+attach for Video/Everything.
+    Shared by Recorder.stop() and retry_pending_attachment(), same
+    reasoning as _process_audio_capture above. Raises on failure; returns
+    the resolved note_id on success.
+
+    video_stderr_fn, if given, is called to fetch ddagrab's full stderr
+    output for the "no video output" error below -- only meaningful right
+    after a live recording (Recorder.stop() passes video_handle.
+    stderr_text), since the ddagrab process itself is long gone by the
+    time a later manual retry runs."""
+    if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
+        stderr_full = video_stderr_fn() if video_stderr_fn else ""
+        if stderr_full:
+            logger.error("[%s] stage=video-missing-output ffmpeg's full stderr:\n%s", corr_id, stderr_full)
+            raise RuntimeError(
+                "Screen capture produced no video output -- see wink log (line above this one) for its "
+                f"full ffmpeg stderr.\nLast part of it:\n{stderr_full[-800:]}"
+            )
+        raise RuntimeError("Screen capture produced no video output -- see wink.log for details.")
+    if not audio_path or not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+        raise RuntimeError("The audio track for this recording is missing -- see wink.log for details.")
+
+    video_trim, audio_trim = _compute_trim_seconds(video_start_ts, audio_start_ts)
+    logger.info("[%s] stage=av-mux trimming video=%.3fs audio=%.3fs to align.", corr_id, video_trim, audio_trim)
+    muxed_path = _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr_id)
+
+    frame_index = 16 if mode == "everything" else 9
+
+    # skip_auto_poster means a manual screenshot already set the poster/
+    # picture fields for this capture -- don't extract or attach a
+    # competing auto-frame that would just overwrite it the moment this
+    # recording's own processing finishes.
+    #
+    # The WebM encode, thumbnail grab, and audio extraction are three
+    # independent ffmpeg invocations that all just read muxed_path and
+    # write their own separate file -- run concurrently so total wall
+    # time is roughly the slowest of the three (almost always the video
+    # encode) instead of the sum of all three.
+    want_audio = bool((cfg.get("anki_audio_field") or "").strip())
+    logger.info(
+        "[%s] stage=media-prep starting (video encode%s%s).", corr_id,
+        "" if skip_auto_poster else " + poster (frame %d)" % frame_index,
+        " + audio" if want_audio else "",
+    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+        video_future = executor.submit(media.prepare_for_anki, muxed_path, tmp_dir)
+        thumb_future = (
+            None if skip_auto_poster
+            else executor.submit(media.extract_thumbnail, muxed_path, tmp_dir, frame_index)
+        )
+        audio_future = (
+            executor.submit(media.extract_audio, muxed_path, tmp_dir) if want_audio else None
+        )
+
+        try:
+            send_path = video_future.result()
+        except Exception as e:
+            raise RuntimeError(f"Video encode failed: {e}") from e
+        thumb_path = thumb_future.result() if thumb_future else None  # never raises -- see extract_thumbnail
+        if audio_future:
+            try:
+                extracted_audio_path = audio_future.result()
+            except Exception as e:
+                raise RuntimeError(f"Audio extraction failed: {e}") from e
+        else:
+            extracted_audio_path = None
+    logger.info("[%s] stage=media-prep done.", corr_id)
+
+    if skip_auto_poster:
+        logger.info(
+            "[%s] Skipping auto-poster: a screenshot was taken during this recording and "
+            "already set the poster/picture fields.", corr_id,
+        )
+
+    poster_path = media.make_poster_copy(thumb_path, tmp_dir) if thumb_path else None
+
+    return _attach_with_retry(
+        lambda nid: anki_client.send_capture_to_anki(
+            cfg, video_path=send_path, thumb_path=thumb_path,
+            poster_path=poster_path, audio_path=extracted_audio_path, note_id=nid, corr_id=corr_id,
+        ),
+        corr_id, seed_note_id=seed_note_id,
+    )
+
+
+def _process_screenshot_capture(cfg, plain_path, tmp_dir, corr_id, seed_note_id=None):
+    """Poster-copy+attach for a screenshot. Shared by
+    Recorder.capture_screenshot() and retry_pending_attachment(), same
+    reasoning as _process_audio_capture above."""
+    poster_path = media.make_poster_copy(plain_path, tmp_dir)
+    return _attach_with_retry(
+        lambda nid: anki_client.send_screenshot_as_poster(
+            cfg, plain_path=plain_path, poster_path=poster_path, note_id=nid, corr_id=corr_id
+        ),
+        corr_id, seed_note_id=seed_note_id,
+    )
+
+
+def retry_pending_attachment(cfg, entry):
+    """Re-runs the exact processing pipeline a live capture would have
+    used, starting from the raw file(s) pending_attachments.add_pending()
+    saved when the original automatic attempt exhausted its own retries
+    (see capture_common._attach_with_retry) -- reuses _process_audio_
+    capture()/_process_video_capture()/_process_screenshot_capture()
+    above so a manual retry behaves identically to what a fresh capture
+    would have done, rather than a separately-maintained "insert this
+    file" shortcut that could quietly drift out of sync with it.
+
+    Pinned to entry["note_id"] from the start (via seed_note_id) if one
+    was ever resolved, rather than re-resolving "most recently modified"
+    -- see capture_common._attach_with_retry's docstring for why that
+    matters even more for a retry that might happen days later, once
+    other cards have since been edited.
+
+    On success, removes the entry from the pending queue (and its saved
+    files) and returns the note_id. On failure, updates the entry (bumps
+    its attempt count, records the new error) and re-raises -- the entry
+    is deliberately left in the queue rather than being silently dropped
+    a second time; the caller (the pending dialog) is expected to catch
+    the exception and show it."""
+    corr_id = entry["corr_id"]
+    mode = entry["mode"]
+    note_id = entry.get("note_id")
+    meta = entry.get("meta") or {}
+    tmp_dir = tempfile.mkdtemp(prefix="wink_retry_")
+    try:
+        if mode == "screenshot":
+            plain_path = pending_attachments.resolve_file_path(entry, "plain_path")
+            if not plain_path or not os.path.exists(plain_path):
+                raise RuntimeError(
+                    "The saved screenshot file is missing -- it may have been moved or deleted by hand."
+                )
+            result_note_id = _process_screenshot_capture(cfg, plain_path, tmp_dir, corr_id, seed_note_id=note_id)
+        elif mode == "audio":
+            audio_path = pending_attachments.resolve_file_path(entry, "audio_path")
+            if not audio_path or not os.path.exists(audio_path):
+                raise RuntimeError(
+                    "The saved audio recording is missing -- it may have been moved or deleted by hand."
+                )
+            result_note_id = _process_audio_capture(cfg, audio_path, tmp_dir, corr_id, seed_note_id=note_id)
+        else:  # "video" or "everything"
+            video_path = pending_attachments.resolve_file_path(entry, "video_path")
+            audio_path = pending_attachments.resolve_file_path(entry, "audio_path")
+            if not video_path or not os.path.exists(video_path):
+                raise RuntimeError(
+                    "The saved video recording is missing -- it may have been moved or deleted by hand."
+                )
+            if not audio_path or not os.path.exists(audio_path):
+                raise RuntimeError(
+                    "The saved audio track for this recording is missing -- it may have been moved or deleted by hand."
+                )
+            result_note_id = _process_video_capture(
+                cfg, mode, video_path, audio_path,
+                meta.get("video_start_ts"), meta.get("audio_start_ts"),
+                tmp_dir, corr_id, bool(meta.get("skip_auto_poster")), seed_note_id=note_id,
+            )
+    except Exception as e:
+        # Files stay exactly where they already were (in the pending
+        # folder) -- pass an empty files dict since add_pending() only
+        # moves files for a BRAND NEW entry; for one that already exists
+        # (this one does, from the original failure) it just bumps the
+        # attempt count and refreshes the error. See its docstring.
+        pending_attachments.add_pending(
+            corr_id, mode, str(e), {}, note_id=getattr(e, "note_id", None) or note_id, meta=meta,
+        )
+        raise
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    pending_attachments.remove_pending(corr_id)
+    return result_note_id
+
+
 class Recorder:
     """Wink's single capture engine, replacing the old OBS-based
     Recorder (see archive/obs-integration/). Same public surface that
@@ -425,7 +635,8 @@ class Recorder:
     See this module's docstring for the full per-mode behavior and the
     screenshot-during-recording design."""
 
-    def __init__(self, cfg, on_state_change=None, on_card_sent=None, on_error=None, on_capture_state=None):
+    def __init__(self, cfg, on_state_change=None, on_card_sent=None, on_error=None, on_capture_state=None,
+                 on_pending_change=None):
         self.cfg = cfg
         self.state = _CaptureState.IDLE
         self.lock = threading.Lock()
@@ -448,6 +659,11 @@ class Recorder:
         self.on_card_sent = on_card_sent or (lambda note_id: None)
         self.on_error = on_error or (lambda message: None)
         self.on_capture_state = on_capture_state or (lambda capture_type, state: None)
+        # Fired (no arguments) whenever a capture is added to, or removed
+        # from, pending_attachments.py's queue -- lets window.py refresh
+        # the pending-badge overlay live, without needing a restart to
+        # notice a capture that just exhausted its automatic retries.
+        self.on_pending_change = on_pending_change or (lambda: None)
 
     @property
     def connected(self):
@@ -614,112 +830,77 @@ class Recorder:
         if video_handle:
             _stop_ddagrab(video_handle)
 
+        video_start_ts = video_handle.start_ts if video_handle else None
         try:
             if active_mode == "audio":
-                logger.info("[%s] stage=media-prep starting (audio-only).", corr_id)
-                if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
-                    raise RuntimeError("Audio capture produced no output -- see wink log for details.")
-                try:
-                    mp3_path = media.extract_audio(audio_path, tmp_dir)
-                except Exception as e:
-                    raise RuntimeError(f"Audio extraction failed: {e}") from e
-                logger.info("[%s] stage=media-prep done.", corr_id)
-                note_id = _attach_with_retry(
-                    lambda nid: anki_client.send_capture_to_anki(
-                        self.cfg, audio_path=mp3_path, note_id=nid, corr_id=corr_id
-                    ),
-                    corr_id,
-                )
+                note_id = _process_audio_capture(self.cfg, audio_path, tmp_dir, corr_id)
             else:
                 # Covers both "video" and "everything" -- same pipeline
                 # (mux + encode + poster + optional audio), the only
                 # difference being which frame becomes the poster/
                 # picture: "everything" uses the 17th frame after the
                 # button is pressed (index 16, 0-indexed) instead of
-                # "video"'s 10th-frame (index 9) default.
-                if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
-                    stderr_full = video_handle.stderr_text() if video_handle else ""
-                    logger.error("[%s] stage=video-missing-output ffmpeg's full stderr:\n%s", corr_id, stderr_full)
-                    raise RuntimeError(
-                        "Screen capture produced no video output -- see wink log (line above this one) for its "
-                        f"full ffmpeg stderr.\nLast part of it:\n{stderr_full[-800:]}"
-                    )
-                video_trim, audio_trim = _compute_trim_seconds(video_handle.start_ts, audio_start_ts)
-                logger.info("[%s] stage=av-mux trimming video=%.3fs audio=%.3fs to align.", corr_id, video_trim, audio_trim)
-                muxed_path = _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr_id)
-
-                frame_index = 16 if active_mode == "everything" else 9
-
-                # skip_auto_poster (from self._screenshot_during_recording)
-                # means a manual screenshot already set the poster/
-                # picture fields for this capture -- don't extract or
-                # attach a competing auto-frame that would just overwrite
-                # it the moment this recording's own processing finishes.
-                #
-                # The WebM encode, thumbnail grab, and audio extraction
-                # are three independent ffmpeg invocations that all just
-                # read muxed_path and write their own separate file --
-                # run concurrently so total wall time is roughly the
-                # slowest of the three (almost always the video encode)
-                # instead of the sum of all three.
-                want_audio = bool((self.cfg.get("anki_audio_field") or "").strip())
-                logger.info(
-                    "[%s] stage=media-prep starting (video encode%s%s).", corr_id,
-                    "" if skip_auto_poster else " + poster (frame %d)" % frame_index,
-                    " + audio" if want_audio else "",
-                )
-                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-                    video_future = executor.submit(media.prepare_for_anki, muxed_path, tmp_dir)
-                    thumb_future = (
-                        None if skip_auto_poster
-                        else executor.submit(media.extract_thumbnail, muxed_path, tmp_dir, frame_index)
-                    )
-                    audio_future = (
-                        executor.submit(media.extract_audio, muxed_path, tmp_dir) if want_audio else None
-                    )
-
-                    try:
-                        send_path = video_future.result()
-                    except Exception as e:
-                        raise RuntimeError(f"Video encode failed: {e}") from e
-                    thumb_path = thumb_future.result() if thumb_future else None  # never raises -- see extract_thumbnail
-                    if audio_future:
-                        try:
-                            extracted_audio_path = audio_future.result()
-                        except Exception as e:
-                            raise RuntimeError(f"Audio extraction failed: {e}") from e
-                    else:
-                        extracted_audio_path = None
-                logger.info("[%s] stage=media-prep done.", corr_id)
-
-                if skip_auto_poster:
-                    logger.info(
-                        "[%s] Skipping auto-poster: a screenshot was taken during this recording and "
-                        "already set the poster/picture fields.", corr_id,
-                    )
-
-                poster_path = media.make_poster_copy(thumb_path, tmp_dir) if thumb_path else None
-
-                note_id = _attach_with_retry(
-                    lambda nid: anki_client.send_capture_to_anki(
-                        self.cfg, video_path=send_path, thumb_path=thumb_path,
-                        poster_path=poster_path, audio_path=extracted_audio_path, note_id=nid, corr_id=corr_id,
-                    ),
-                    corr_id,
+                # "video"'s 10th-frame (index 9) default. See
+                # _process_video_capture's docstring.
+                note_id = _process_video_capture(
+                    self.cfg, active_mode, video_path, audio_path, video_start_ts, audio_start_ts,
+                    tmp_dir, corr_id, skip_auto_poster,
+                    video_stderr_fn=(video_handle.stderr_text if video_handle else None),
                 )
             self.on_card_sent(note_id)
             self._emit_capture_state(active_mode, "success")
         except Exception as e:
             logger.error("[%s] Capture failed: %s", corr_id, e)
-            logger.error("[%s] (temp files, if any, left at %s in case you want to inspect them)", corr_id, tmp_dir)
             self.on_error(_toast_message(e, corr_id))
             self._emit_capture_state(active_mode, "error")
+            self._queue_for_manual_retry(
+                active_mode, e, corr_id,
+                video_path=video_path, audio_path=audio_path,
+                video_start_ts=video_start_ts, audio_start_ts=audio_start_ts,
+                skip_auto_poster=skip_auto_poster,
+            )
             with self.lock:
                 self._finish_capture()
             return
         shutil.rmtree(tmp_dir, ignore_errors=True)
         with self.lock:
             self._finish_capture()
+
+    def _queue_for_manual_retry(self, mode, exc, corr_id, **files_and_meta):
+        """Called from stop()/capture_screenshot()'s except branch once
+        _process_*_capture's own call to capture_common._attach_with_retry
+        has already exhausted its automatic retries (or the capture never
+        even produced usable output to retry with in the first place --
+        either way, `exc` is what ultimately failed). Moves whatever raw
+        files this capture produced into pending_attachments.py's
+        persistent queue (see its module docstring) and notifies the
+        window so the pending-badge overlay can appear without a restart.
+
+        Never raises -- a failure here shouldn't compound the capture
+        failure that's already being reported via on_error above."""
+        try:
+            note_id = getattr(exc, "note_id", None)
+            if mode == "audio":
+                files = {"audio_path": files_and_meta.get("audio_path")}
+                meta = {}
+            elif mode == "screenshot":
+                files = {"plain_path": files_and_meta.get("plain_path")}
+                meta = {}
+            else:  # "video" or "everything"
+                files = {
+                    "video_path": files_and_meta.get("video_path"),
+                    "audio_path": files_and_meta.get("audio_path"),
+                }
+                meta = {
+                    "video_start_ts": files_and_meta.get("video_start_ts"),
+                    "audio_start_ts": files_and_meta.get("audio_start_ts"),
+                    "skip_auto_poster": bool(files_and_meta.get("skip_auto_poster")),
+                }
+            pending_attachments.add_pending(corr_id, mode, str(exc), files, note_id=note_id, meta=meta)
+        except Exception as e:
+            logger.error("[%s] Could not queue this failed capture for manual re-insertion: %s", corr_id, e)
+        finally:
+            self.on_pending_change()
 
     def capture_screenshot(self):
         """Instant screenshot -- works even while a Video/Everything
@@ -748,6 +929,7 @@ class Recorder:
         self.on_capture_state("screenshot", "capturing")
 
         tmp_dir = tempfile.mkdtemp(prefix="wink_shot_")
+        plain_path = None  # set once captured -- referenced in except below even if capture itself failed
         try:
             with self.lock:
                 side_channel = self._latest_frame_path
@@ -761,13 +943,8 @@ class Recorder:
                 logger.info("[%s] stage=screenshot-capture taking a fresh single-frame capture.", corr_id)
                 plain_path = _capture_single_frame(tmp_dir, corr_id)
 
-            poster_path = media.make_poster_copy(plain_path, tmp_dir)
-            note_id = _attach_with_retry(
-                lambda nid: anki_client.send_screenshot_as_poster(
-                    self.cfg, plain_path=plain_path, poster_path=poster_path, note_id=nid, corr_id=corr_id
-                ),
-                corr_id,
-            )
+            note_id = _process_screenshot_capture(self.cfg, plain_path, tmp_dir, corr_id)
+
             # Only mark "screenshot during recording" on success -- a
             # failed screenshot didn't actually change the poster/picture
             # fields, so the recording's own auto-poster should still be
@@ -785,5 +962,6 @@ class Recorder:
             logger.error("[%s] Screenshot capture failed: %s", corr_id, e)
             self.on_error(_toast_message(e, corr_id))
             self.on_capture_state("screenshot", "error")
+            self._queue_for_manual_retry("screenshot", e, corr_id, plain_path=plain_path)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)

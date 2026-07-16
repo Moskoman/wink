@@ -3,7 +3,7 @@ test_media.py
 
 Covers media.py's error classification (disk-full detection, missing
 ffmpeg) -- both raise errors.UserError so they get a directly-actionable
-toast instead of a generic "pipe" message, per obs_client._toast_message.
+toast instead of a generic "pipe" message, per capture_common._toast_message.
 Doesn't touch the real ffmpeg-invoking functions' happy paths (those
 genuinely need a real ffmpeg binary and a real video file, which is
 exactly the kind of thing manual testing after a release is for -- see

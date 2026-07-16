@@ -204,3 +204,16 @@ see every stage it went through.
   to run at a time, since two would fight over the same global hotkeys,
   capture devices, and `config.json`. A second launch attempt just brings
   the already-running instance's window to the front and exits.
+- **An amber warning badge appeared at the bottom-right of my screen** —
+  this means a capture's automatic Anki attachment exhausted its retries
+  (see `capture_common._attach_with_retry`) and is now sitting in the
+  pending re-insertion queue (`pending_attachments.py`). Click the badge to
+  open a dialog listing what's pending, with Retry/Discard buttons per
+  entry — Retry re-runs the same processing a live capture would have used,
+  starting from the raw file Wink saved when the original attempt failed.
+  The badge stays up (even across restarts) until every pending entry is
+  either retried successfully or discarded — there's no automatic expiry.
+- **Retrying from the pending dialog fails again with "...is missing"** —
+  the raw file Wink saved for that capture (under
+  `wink/pending_attachments/<corr_id>/`) was moved or deleted by hand
+  outside of Wink. There's nothing left to retry with; Discard the entry.

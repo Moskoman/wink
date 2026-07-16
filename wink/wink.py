@@ -42,6 +42,15 @@ config.json for day-to-day changes. This module just wires the pieces
 together; see config.py, ffmpeg_capture.py, media.py, anki_client.py,
 tray.py and window.py for the actual logic.
 
+If a capture's automatic Anki attachment ultimately fails (see
+capture_common._attach_with_retry), it isn't just dropped -- it lands in
+pending_attachments.py's persistent queue, and window.py shows a small
+warning badge (pending_overlay.py) at the bottom-right of the screen so
+it's noticeable even while the window is hidden in the tray. Clicking it
+opens a dialog (pending_dialog.py) to manually retry or discard each one.
+recorder.on_pending_change (wired below) is what tells the window to
+refresh that badge live, without needing a restart.
+
 Setup: see README.md in this folder.
 """
 
@@ -60,7 +69,7 @@ from window import WinkWindow
 # Auto-bumped by scripts/bump_version.py on every commit (see that
 # script's docstring) -- not meant to be hand-edited day to day, though
 # a deliberate manual jump is harmless if ever needed.
-__version__ = "0.219"
+__version__ = "0.220"
 
 _hotkey_lock = threading.Lock()
 
@@ -200,6 +209,7 @@ def main():
         on_card_sent=lambda note_id: window.refresh_last_card(recorder.cfg, note_id=note_id),
         on_error=window.push_error,
         on_capture_state=window.push_capture_state,
+        on_pending_change=window.push_pending_changed,
     )
     tray_icon = TrayIcon(window, recorder, LOG_PATH, __version__)
 
