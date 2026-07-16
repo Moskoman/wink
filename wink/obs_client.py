@@ -49,6 +49,23 @@ logs, and into on_error's message. Grep wink.log for "[cap-xxxxxxxx]" to
 see one specific capture's whole story -- which stage it was in, in
 order, when something failed -- instead of a single generic "Failed to
 prepare/send capture to Anki" line with no indication of where.
+
+Error handling: failures raised anywhere in the pipeline are either an
+errors.UserError (something outside Wink's own code that a normal user
+could plausibly fix -- Anki unreachable, a misconfigured field, the disk
+being full) or left as a plain/unrecognized exception (treated as a
+Wink-side "pipe" problem -- see errors.py's module docstring for the
+reasoning). UserError further splits into transient (worth automatically
+retrying -- Anki being momentarily unreachable, or a verify-after-write
+mismatch, usually a sync/collection-lock timing issue) and not (a wrong
+field name is exactly as wrong on a retry). _attach_with_retry() is what
+actually retries the Anki-attach step of a capture -- the OBS
+recording/encode itself is never redone, only the "send what's already
+processed to Anki" step -- and always pins every retry to the exact note
+the first attempt resolved, never re-resolving "most recently modified"
+mid-retry (see _attach_with_retry's docstring for why that matters).
+_toast_message() picks what actually shows in the on-screen toast based
+on this classification.
 """
 
 import concurrent.futures
@@ -57,18 +74,83 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 
 import obsws_python as obs
 
 import anki_client
 import media
+from errors import TransientUserError, UserError
 
 logger = logging.getLogger("wink")
+
+# How many times to retry the Anki-attach step of a capture (store media +
+# write fields + verify) after a TransientUserError, and the base delay
+# between attempts (doubles each retry: 1.5s, 3s, 6s -- ~10.5s worst case
+# added latency across all 4 attempts before giving up). Tuned for "Anki's
+# collection was momentarily locked mid-sync" style hiccups, which
+# normally clear up within a couple of seconds.
+_ATTACH_MAX_ATTEMPTS = 4
+_ATTACH_BASE_DELAY = 1.5
 
 
 def _new_corr_id():
     return "cap-" + uuid.uuid4().hex[:8]
+
+
+def _attach_with_retry(fn, corr_id, max_attempts=_ATTACH_MAX_ATTEMPTS, base_delay=_ATTACH_BASE_DELAY):
+    """Calls fn(note_id) -- a one-arg wrapper around
+    anki_client.send_capture_to_anki/send_screenshot_as_poster, taking
+    the note_id to pin to (None on the first attempt, which lets those
+    functions resolve "most recently modified" themselves as usual).
+    Retries on TransientUserError with exponential backoff, up to
+    max_attempts total.
+
+    Every retry after the first reuses whatever note the previous attempt
+    targeted (via the exception's note_id, set by anki_client.py once
+    note resolution succeeds) instead of letting a retry re-resolve
+    "most recently modified" from scratch -- something else could touch
+    Anki in the few seconds between attempts, and silently reattaching
+    this capture to a DIFFERENT note than the one it was actually meant
+    for would be a worse failure than just erroring out.
+
+    A non-transient UserError (e.g. a misconfigured field name -- no
+    amount of retrying fixes that) or any other/unrecognized exception (a
+    "pipe" error -- a bug, not something a retry can help with) is not
+    retried at all and propagates on the very first attempt."""
+    note_id = None
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return fn(note_id)
+        except TransientUserError as e:
+            note_id = e.note_id or note_id
+            if attempt >= max_attempts:
+                logger.error("[%s] Giving up attaching to Anki after %d attempt(s): %s", corr_id, attempt, e)
+                raise
+            delay = base_delay * (2 ** (attempt - 1))
+            logger.warning(
+                "[%s] Transient error attaching to Anki (attempt %d/%d) -- retrying in %.1fs: %s",
+                corr_id, attempt, max_attempts, delay, e,
+            )
+            time.sleep(delay)
+
+
+def _toast_message(e, corr_id):
+    """Formats what on_error (the on-screen toast) shows for a capture
+    failure, based on its classification (see errors.py). A UserError's
+    message is already written to be directly actionable (names the
+    misconfigured field, says Anki isn't reachable, etc.) so it's shown
+    as-is. Anything else -- an exception not specifically recognized as
+    user-fixable -- gets a deliberately generic toast instead of a raw
+    Python exception repr (wouldn't fit the status line, wouldn't mean
+    anything to a non-developer either way), tagged with the corr_id so
+    the full detail is one grep of wink.log away."""
+    if isinstance(e, UserError):
+        return str(e)
+    return f"Something went wrong attaching your capture ([{corr_id}]) -- see wink.log for details."
 
 
 class Recorder:
@@ -162,6 +244,13 @@ class Recorder:
                 logger.warning(
                     "Hotkey pressed, but not connected to OBS -- use 'Restart OBS Connection' from the tray menu."
                 )
+                # Previously this only flashed the overlay dot red, with
+                # nothing in the toast -- exactly the "I don't really know
+                # that tasks failed" complaint this whole error-handling
+                # pass is meant to fix. Not routed through a UserError/
+                # _toast_message, since this isn't an exception flow, but
+                # written the same actionable way those messages are.
+                self.on_error("Not connected to OBS -- use 'Restart OBS Connection' from the tray menu.")
                 self._emit_capture_state(mode, "error")
                 return
             if self.is_recording:
@@ -171,6 +260,7 @@ class Recorder:
                 self.client.start_record()
             except Exception as e:
                 logger.error("Failed to start OBS recording: %s", e)
+                self.on_error(f"Could not start the OBS recording: {e}")
                 self._emit_capture_state(mode, "error")
                 return
             self.is_recording = True
@@ -254,7 +344,12 @@ class Recorder:
                     except Exception as e:
                         raise RuntimeError(f"Audio extraction failed: {e}") from e
                     logger.info("[%s] stage=media-prep done.", corr_id)
-                    note_id = anki_client.send_capture_to_anki(self.cfg, audio_path=audio_path, corr_id=corr_id)
+                    note_id = _attach_with_retry(
+                        lambda nid: anki_client.send_capture_to_anki(
+                            self.cfg, audio_path=audio_path, note_id=nid, corr_id=corr_id
+                        ),
+                        corr_id,
+                    )
                 else:
                     # Covers both "video" and "everything" -- same
                     # pipeline (encode + poster + optional audio), the
@@ -327,16 +422,19 @@ class Recorder:
                     # this just needs thumb_path to already exist.
                     poster_path = media.make_poster_copy(thumb_path, tmp_dir) if thumb_path else None
 
-                    note_id = anki_client.send_capture_to_anki(
-                        self.cfg, video_path=send_path, thumb_path=thumb_path,
-                        poster_path=poster_path, audio_path=audio_path, corr_id=corr_id,
+                    note_id = _attach_with_retry(
+                        lambda nid: anki_client.send_capture_to_anki(
+                            self.cfg, video_path=send_path, thumb_path=thumb_path,
+                            poster_path=poster_path, audio_path=audio_path, note_id=nid, corr_id=corr_id,
+                        ),
+                        corr_id,
                     )
                 self.on_card_sent(note_id)
                 self._emit_capture_state(active_mode, "success")
             except Exception as e:
                 logger.error("[%s] Capture failed: %s", corr_id, e)
                 logger.error("[%s] (temp files, if any, left at %s in case you want to inspect them)", corr_id, tmp_dir)
-                self.on_error(str(e))
+                self.on_error(_toast_message(e, corr_id))
                 self._emit_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
@@ -405,8 +503,11 @@ class Recorder:
         try:
             plain_path = media.save_screenshot_data_url(data_url, tmp_dir)
             poster_path = media.make_poster_copy(plain_path, tmp_dir)
-            note_id = anki_client.send_screenshot_as_poster(
-                self.cfg, plain_path=plain_path, poster_path=poster_path, corr_id=corr_id
+            note_id = _attach_with_retry(
+                lambda nid: anki_client.send_screenshot_as_poster(
+                    self.cfg, plain_path=plain_path, poster_path=poster_path, note_id=nid, corr_id=corr_id
+                ),
+                corr_id,
             )
             # Only mark "screenshot during recording" on success -- a
             # failed screenshot didn't actually change the poster/picture
@@ -423,7 +524,7 @@ class Recorder:
             self.on_capture_state("screenshot", "success")
         except Exception as e:
             logger.error("[%s] Screenshot capture failed: %s", corr_id, e)
-            self.on_error(str(e))
+            self.on_error(_toast_message(e, corr_id))
             self.on_capture_state("screenshot", "error")
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)

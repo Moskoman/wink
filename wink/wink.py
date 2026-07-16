@@ -76,6 +76,22 @@ def _combo_label(hk):
     )
 
 
+def _hotkey_combo_string(hk):
+    """Builds the "ctrl+shift+x" style combo string keyboard.add_hotkey
+    expects, from Wink's own {"ctrl": bool, "alt": bool, "shift": bool,
+    "key": str} hotkey dict (the shape ShortcutCapture/config.py use
+    everywhere else)."""
+    parts = []
+    if hk["ctrl"]:
+        parts.append("ctrl")
+    if hk["alt"]:
+        parts.append("alt")
+    if hk["shift"]:
+        parts.append("shift")
+    parts.append(hk["key"])
+    return "+".join(parts)
+
+
 def _maybe_start_bundled_obs(cfg, bundled_obs, logger):
     """If Settings has OBS connection mode set to "bundle" (currently only
     settable by hand-editing config.json -- the Settings UI toggle for
@@ -147,68 +163,77 @@ def main():
     broadcast_state("idle" if recorder.connected else "disconnected")
 
     def register_hotkeys(cfg):
-        """(Re)registers all three global hotkeys. Safe to call again
-        after config changes -- unhooks everything first, since the
-        `keyboard` library doesn't give us a clean single-hotkey swap and
-        Wink is the only thing in this process using global hooks anyway.
+        """(Re)registers all four global hotkeys. Safe to call again after
+        config changes -- unhooks everything first, since the `keyboard`
+        library doesn't give us a clean single-hotkey swap and Wink is the
+        only thing in this process using global hooks anyway.
 
-        start()/stop() run on background threads rather than directly in
-        the keyboard hook callback -- stop() can take a few seconds
-        (ffmpeg encoding), and blocking the hook thread for that long
-        would delay every other hotkey, including the screenshot one,
-        which is specifically meant to still work while a capture is
-        being processed."""
+        Registered via keyboard.add_hotkey(..., suppress=True) rather than
+        the old on_press_key/on_release_key(..., suppress=False) + manual
+        is_pressed() modifier-polling this used to do. suppress=True is
+        what actually stops the physical keypress from reaching whatever
+        window has OS focus once the exact combo matches -- without it,
+        the key event still lands wherever focus is, e.g. a browser tab
+        underneath, and a lot of custom (non-native) web video players
+        treat ANY keydown/mousemove on the page as "user activity" and pop
+        their controls bar back up mid-capture, even though the combo
+        isn't bound to anything in the page itself. Critically,
+        add_hotkey's suppression is scoped to the whole combo -- it only
+        swallows the key when the configured modifiers are ALSO held --
+        not the bare key, so e.g. plain "x" typed anywhere else (without
+        Wink's modifiers held) is untouched. This applies automatically to
+        whatever combo is currently configured in Settings for each of
+        the four hotkeys, not just the defaults.
+
+        start()/stop()/capture_screenshot() still run on background
+        threads rather than directly in the hotkey callback -- stop() can
+        take a few seconds (ffmpeg encoding, plus any Anki-attach
+        retries -- see obs_client._attach_with_retry), and blocking the
+        hook thread for that long would delay every other hotkey,
+        including the screenshot one, which is specifically meant to
+        still work while a capture is being processed."""
         with _hotkey_lock:
             keyboard.unhook_all()
 
             def bind_recording_hotkey(mode, hk):
-                def modifiers_held():
-                    return (
-                        keyboard.is_pressed("ctrl") == hk["ctrl"]
-                        and keyboard.is_pressed("alt") == hk["alt"]
-                        and keyboard.is_pressed("shift") == hk["shift"]
-                    )
+                combo = _hotkey_combo_string(hk)
 
-                def on_press(_event):
-                    if modifiers_held():
-                        threading.Thread(target=recorder.start, kwargs={"mode": mode}, daemon=True).start()
+                def on_press():
+                    threading.Thread(target=recorder.start, kwargs={"mode": mode}, daemon=True).start()
 
-                def on_release(_event):
+                def on_release():
                     threading.Thread(target=recorder.stop, kwargs={"mode": mode}, daemon=True).start()
 
-                keyboard.on_press_key(hk["key"], on_press, suppress=False)
-                keyboard.on_release_key(hk["key"], on_release, suppress=False)
-                logger.info("%s hotkey armed: hold %s to record.", mode.capitalize(), _combo_label(hk))
+                keyboard.add_hotkey(combo, on_press, suppress=True, trigger_on_release=False)
+                keyboard.add_hotkey(combo, on_release, suppress=True, trigger_on_release=True)
+                logger.info("%s hotkey armed (suppressed): hold %s to record.", mode.capitalize(), _combo_label(hk))
 
             bind_recording_hotkey("video", cfg["hotkey_video"])
             bind_recording_hotkey("audio", cfg["hotkey_audio"])
             bind_recording_hotkey("everything", cfg["hotkey_everything"])
 
-            # Screenshot is instant, not hold-to-record -- debounced against
-            # OS key-repeat so holding the key down doesn't fire it
-            # repeatedly, only the first physical press does.
+            # Screenshot is instant, not hold-to-record -- still debounced
+            # against OS key-repeat so holding the key down doesn't fire it
+            # repeatedly, only the first physical press does. add_hotkey's
+            # own combo-tracking already avoids re-firing the press
+            # callback on OS key-repeat in practice, but this stays as a
+            # cheap, explicit belt-and-suspenders guard.
             shk = cfg["hotkey_screenshot"]
+            shot_combo = _hotkey_combo_string(shk)
             screenshot_state = {"down": False}
 
-            def shot_modifiers_held():
-                return (
-                    keyboard.is_pressed("ctrl") == shk["ctrl"]
-                    and keyboard.is_pressed("alt") == shk["alt"]
-                    and keyboard.is_pressed("shift") == shk["shift"]
-                )
-
-            def on_shot_press(_event):
-                if screenshot_state["down"] or not shot_modifiers_held():
+            def on_shot_press():
+                if screenshot_state["down"]:
                     return
                 screenshot_state["down"] = True
                 threading.Thread(target=recorder.capture_screenshot, daemon=True).start()
 
-            def on_shot_release(_event):
+            def on_shot_release():
                 screenshot_state["down"] = False
 
-            keyboard.on_press_key(shk["key"], on_shot_press, suppress=False)
-            keyboard.on_release_key(shk["key"], on_shot_release, suppress=False)
-            logger.info("Screenshot hotkey armed: press %s to capture.", _combo_label(shk))
+            keyboard.add_hotkey(shot_combo, on_shot_press, suppress=True, trigger_on_release=False)
+            keyboard.add_hotkey(shot_combo, on_shot_release, suppress=True, trigger_on_release=True)
+            logger.info("Screenshot hotkey armed (suppressed): press %s to capture.", _combo_label(shk))
 
     def handle_settings_saved(new_cfg):
         logger.info("Settings saved from the window -- applying changes.")
