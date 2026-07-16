@@ -50,7 +50,7 @@ class _FakeFfmpegResult:
 
 def test_prepare_for_anki_disk_full_raises_user_error(monkeypatch):
     monkeypatch.setattr(media, "require_ffmpeg", lambda: None)
-    monkeypatch.setattr(media, "_run_ffmpeg", lambda cmd: _FakeFfmpegResult(1, "Error writing trailer: No space left on device"))
+    monkeypatch.setattr(media, "run_ffmpeg", lambda cmd: _FakeFfmpegResult(1, "Error writing trailer: No space left on device"))
     monkeypatch.setattr(media.time, "sleep", lambda s: None)
     with pytest.raises(errors.UserError, match="space"):
         media.prepare_for_anki("/tmp/fake.mp4", "/tmp")
@@ -61,7 +61,7 @@ def test_prepare_for_anki_unrelated_failure_stays_plain_runtime_error(monkeypatc
     # doesn't match a known user-fixable pattern should default to
     # "pipe" (unclassified), per errors.py's safe-default design.
     monkeypatch.setattr(media, "require_ffmpeg", lambda: None)
-    monkeypatch.setattr(media, "_run_ffmpeg", lambda cmd: _FakeFfmpegResult(1, "Unknown encoder 'libvpx-vp9'"))
+    monkeypatch.setattr(media, "run_ffmpeg", lambda cmd: _FakeFfmpegResult(1, "Unknown encoder 'libvpx-vp9'"))
     monkeypatch.setattr(media.time, "sleep", lambda s: None)
     with pytest.raises(RuntimeError):
         media.prepare_for_anki("/tmp/fake.mp4", "/tmp")

@@ -25,6 +25,14 @@ recording output), so they can't run concurrently -- see
 obs_client.Recorder's active_mode tracking. Screenshot doesn't touch
 recording state at all, so it works even mid-capture.
 
+A fifth, experimental hotkey (hotkey_test_ffmpeg) captures via
+ffmpeg_capture.FfmpegAvCapture instead -- ddagrab (video) + PyAudioWPatch
+(WASAPI loopback audio) rather than OBS, evaluated here side by side with
+the OBS-based hotkeys above before any decision is made to actually
+replace them. See ffmpeg_capture.py's module docstring for the full
+design and its known limitations (naive AV sync, no audio-only/
+everything equivalents yet).
+
 Why OBS at all: some sites (DRM-protected streams like Crunchyroll) block
 in-browser frame capture at the GPU level. OBS's window/screen capture can
 still see real frames there (typically once hardware acceleration is
@@ -50,6 +58,7 @@ import keyboard
 
 import config
 import obs_bundle
+from ffmpeg_capture import FfmpegAvCapture
 from logging_setup import configure_logging, LOG_PATH
 from obs_client import Recorder
 from tray import TrayIcon
@@ -126,11 +135,15 @@ def _maybe_start_bundled_obs(cfg, bundled_obs, logger):
     cfg["obs_password"] = password
 
 
-def register_hotkeys(cfg, recorder, logger):
-    """(Re)registers all four global hotkeys against `recorder`. Safe to
-    call again after config changes -- unhooks everything first, since
-    the `keyboard` library doesn't give us a clean single-hotkey swap and
-    Wink is the only thing in this process using global hooks anyway.
+def register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=None):
+    """(Re)registers all four global hotkeys against `recorder`, plus the
+    experimental ffmpeg-test hotkey against `ffmpeg_test_capture` if one
+    is given (main() always passes one; tests that don't care about it
+    can omit it, since it's a no-op when None -- see tests/test_wink.py).
+    Safe to call again after config changes -- unhooks everything first,
+    since the `keyboard` library doesn't give us a clean single-hotkey
+    swap and Wink is the only thing in this process using global hooks
+    anyway.
 
     Pulled out of main() as a top-level function (it used to be a nested
     closure capturing recorder/logger implicitly) specifically so it's
@@ -205,6 +218,23 @@ def register_hotkeys(cfg, recorder, logger):
         keyboard.add_hotkey(shot_combo, on_shot_release, suppress=True, trigger_on_release=True)
         logger.info("Screenshot hotkey armed (suppressed): press %s to capture.", _combo_label(shk))
 
+        if ffmpeg_test_capture is not None:
+            ff_hk = cfg["hotkey_test_ffmpeg"]
+            ff_combo = _hotkey_combo_string(ff_hk)
+
+            def on_ff_press():
+                threading.Thread(target=ffmpeg_test_capture.start, daemon=True).start()
+
+            def on_ff_release():
+                threading.Thread(target=ffmpeg_test_capture.stop, daemon=True).start()
+
+            keyboard.add_hotkey(ff_combo, on_ff_press, suppress=True, trigger_on_release=False)
+            keyboard.add_hotkey(ff_combo, on_ff_release, suppress=True, trigger_on_release=True)
+            logger.info(
+                "ffmpeg-test hotkey armed (suppressed): hold %s to record via ddagrab+PyAudioWPatch instead of OBS.",
+                _combo_label(ff_hk),
+            )
+
 
 def main():
     logger = configure_logging()
@@ -242,17 +272,33 @@ def main():
     recorder.on_state_change = broadcast_state
     broadcast_state("idle" if recorder.connected else "disconnected")
 
+    # Experimental ddagrab+PyAudioWPatch capture path, on its own
+    # dedicated hotkey -- see ffmpeg_capture.py's module docstring.
+    # Constructed after tray_icon/broadcast_state exist so it can share
+    # the exact same status surfaces recorder uses directly, without
+    # needing the notify_window indirection recorder needed above (that
+    # was only necessary because recorder is built before tray_icon
+    # exists).
+    ffmpeg_test_capture = FfmpegAvCapture(
+        cfg,
+        on_state_change=broadcast_state,
+        on_card_sent=lambda note_id: window.refresh_last_card(ffmpeg_test_capture.cfg, note_id=note_id),
+        on_error=window.push_error,
+        on_capture_state=window.push_capture_state,
+    )
+
     def handle_settings_saved(new_cfg):
         logger.info("Settings saved from the window -- applying changes.")
         config.save_config(new_cfg)
         recorder.cfg = new_cfg
-        register_hotkeys(new_cfg, recorder, logger)
+        ffmpeg_test_capture.cfg = new_cfg
+        register_hotkeys(new_cfg, recorder, logger, ffmpeg_test_capture=ffmpeg_test_capture)
         recorder.connect()
         window.refresh_last_card(new_cfg)
 
     window.on_settings_saved = handle_settings_saved
 
-    register_hotkeys(cfg, recorder, logger)
+    register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=ffmpeg_test_capture)
     window.refresh_last_card(cfg)
 
     tray_thread = threading.Thread(target=tray_icon.run, daemon=True)

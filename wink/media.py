@@ -36,14 +36,19 @@ def _looks_like_disk_full(stderr):
     return "no space left on device" in lowered or "there is not enough space" in lowered
 
 
-def _run_ffmpeg(cmd):
+def run_ffmpeg(cmd):
     """subprocess.run() wrapper for ffmpeg invocations. On Windows,
     ffmpeg.exe is a console-subsystem executable, so a plain
     subprocess.run() call pops up a visible (briefly flashing) console
     window every time -- even though we only want its captured
     stdout/stderr, never an interactive window. CREATE_NO_WINDOW tells
     Windows not to allocate a console for the child process at all. No-op
-    kwarg on other platforms, where this was never an issue."""
+    kwarg on other platforms, where this was never an issue.
+
+    Public (no longer a leading-underscore module-private helper) since
+    ffmpeg_capture.py's ddagrab+PyAudioWPatch capture path also needs
+    this exact same console-suppression behavior for its own one-shot
+    mux step -- see ffmpeg_capture._mux_with_trim()."""
     kwargs = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -146,7 +151,7 @@ def prepare_for_anki(source_path, tmp_dir):
     ]
 
     logger.info("Encoding to WebM (VP9/Opus) for Anki compatibility...")
-    result = _run_ffmpeg(encode_cmd)
+    result = run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         # Belt-and-suspenders against the same file-not-flushed-yet race
@@ -155,7 +160,7 @@ def prepare_for_anki(source_path, tmp_dir):
         # giving up for real.
         logger.warning("First encode attempt failed -- retrying once after a short delay: %s", result.stderr[-300:])
         time.sleep(1.0)
-        result = _run_ffmpeg(encode_cmd)
+        result = run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         if _looks_like_disk_full(result.stderr):
@@ -188,12 +193,12 @@ def extract_audio(source_path, tmp_dir):
     encode_cmd = [ffmpeg_exe, "-y", "-i", source_path, "-vn", "-c:a", "libmp3lame", "-q:a", "2", mp3_path]
 
     logger.info("Extracting audio (mp3) for Anki...")
-    result = _run_ffmpeg(encode_cmd)
+    result = run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         logger.warning("First audio extraction attempt failed -- retrying once after a short delay: %s", result.stderr[-300:])
         time.sleep(1.0)
-        result = _run_ffmpeg(encode_cmd)
+        result = run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
         if _looks_like_disk_full(result.stderr):
@@ -298,11 +303,11 @@ def extract_thumbnail(source_path, tmp_dir, frame_index=9):
         "-vf", f"select=eq(n\\,{frame_index})", "-vframes", "1", "-q:v", "3",
         thumb_path,
     ]
-    result = _run_ffmpeg(primary_cmd)
+    result = run_ffmpeg(primary_cmd)
 
     if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
         fallback_cmd = [ffmpeg_exe, "-y", "-i", source_path, "-vframes", "1", "-q:v", "3", thumb_path]
-        result = _run_ffmpeg(fallback_cmd)
+        result = run_ffmpeg(fallback_cmd)
         if result.returncode != 0 or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
             logger.warning("Could not extract a thumbnail, continuing without a poster: %s", result.stderr[-300:])
             return None
