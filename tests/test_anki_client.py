@@ -62,7 +62,7 @@ def test_verify_fields_written_raises_transient_on_mismatch(monkeypatch):
     )
     with pytest.raises(errors.TransientUserError, match="Video") as exc_info:
         anki_client._verify_fields_written("http://x", 123, {"Video": "wink-1.webm"}, corr_id="cap-b")
-    # obs_client._attach_with_retry pins retries to this note_id -- must be set.
+    # capture_common._attach_with_retry pins retries to this note_id -- must be set.
     assert exc_info.value.note_id == 123
 
 

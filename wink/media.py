@@ -1,9 +1,9 @@
 """
 media.py
 
-ffmpeg-based media prep: converting the raw OBS recording into an
-Anki-compatible WebM (VP9/Opus) copy, extracting/decorating a poster
-thumbnail, pulling out an audio-only mp3, and normalizing an OBS-sourced
+ffmpeg-based media prep: converting a raw capture (see ffmpeg_capture.py)
+into an Anki-compatible WebM (VP9/Opus) copy, extracting/decorating a
+poster thumbnail, pulling out an audio-only mp3, and normalizing a
 screenshot into the same poster format.
 """
 
@@ -95,15 +95,23 @@ def require_ffmpeg():
 
 
 def wait_for_file_ready(path, timeout=5.0, poll_interval=0.2, stable_checks=2):
-    """OBS's StopRecord response can return slightly before the recording
-    file is fully flushed/finalized on disk -- ffmpeg then sees a
-    truncated or still-being-written file and fails with something like
-    "EBML header parsing failed" / "Invalid data found when processing
-    input", even though the exact same file is completely valid moments
-    later. We wait here for the file's size to stop changing across a
-    couple of checks (and be non-zero) before handing it to ffmpeg at all,
-    up to a timeout -- if it never stabilizes we just proceed anyway and
-    let ffmpeg's own error surface normally."""
+    """Waits for a file's size to stop changing across a couple of checks
+    (and be non-zero) before handing it to ffmpeg, up to a timeout -- if
+    it never stabilizes this just proceeds anyway and lets ffmpeg's own
+    error surface normally.
+
+    Built for the old OBS-based Recorder, whose StopRecord response could
+    return slightly before the recording file was fully flushed/finalized
+    on disk -- ffmpeg would then see a truncated or still-being-written
+    file and fail with something like "EBML header parsing failed" /
+    "Invalid data found when processing input", even though the exact
+    same file was completely valid moments later (see
+    archive/obs-integration/). Not currently called anywhere:
+    ffmpeg_capture.py's own capture mechanisms don't have an equivalent
+    async-response race -- _stop_ddagrab() blocks until the ffmpeg
+    process has actually exited, and _WasapiLoopbackCapture.stop() closes
+    the WAV file synchronously before returning -- but kept here in case
+    a future capture mechanism reintroduces a similar race."""
     last_size = -1
     stable_count = 0
     deadline = time.monotonic() + timeout
@@ -191,13 +199,15 @@ def prepare_for_anki(source_path, tmp_dir):
 
 
 def extract_audio(source_path, tmp_dir):
-    """Extracts just the audio track from the original OBS recording as an
-    mp3, in the given temp directory. Used by both the audio-only hotkey
-    (which skips video/poster entirely) and by the video hotkey (which
-    also always attaches audio alongside the video, when an audio field is
-    configured). Runs off the original recording directly, same as
-    extract_thumbnail() -- no reason to wait on or depend on the WebM
-    conversion just for the audio track.
+    """Extracts just the audio track from the original capture as an mp3,
+    in the given temp directory. Used by both the audio-only hotkey
+    (which never even captures video, see ffmpeg_capture.Recorder --
+    source_path is the raw WAV directly) and by the video/everything
+    hotkeys (which also always attach audio alongside the video, when an
+    audio field is configured -- source_path there is the muxed AV file).
+    Runs off the source directly, same as extract_thumbnail() -- no
+    reason to wait on or depend on the WebM conversion just for the audio
+    track.
 
     mp3 rather than Opus/AAC here specifically because Anki's native
     `[sound:...]` tag handling plays mp3 everywhere without exception --
@@ -299,8 +309,8 @@ def extract_thumbnail(source_path, tmp_dir, frame_index=9):
     overlay), writing into the given temp directory. The Everything
     hotkey passes frame_index=16 instead (the 17th frame after the
     button is pressed, since the recording's own frame 0 lines up with
-    that press -- OBS starts encoding essentially immediately once
-    start_record() returns). Falls back to the first available frame if
+    that press -- ddagrab starts encoding essentially immediately once
+    the capture process is spawned). Falls back to the first available frame if
     the clip has fewer frames than requested. Returns None (rather than
     raising) if ffmpeg isn't available or extraction fails either way --
     a missing poster shouldn't block the rest of the capture from
@@ -333,14 +343,17 @@ def extract_thumbnail(source_path, tmp_dir, frame_index=9):
 
 
 def save_screenshot_data_url(data_url, tmp_dir):
-    """Decodes a base64 `data:image/...;base64,...` URL -- the shape OBS's
-    GetSourceScreenshot request returns -- and saves it as a plain JPEG
-    (no overlay) in tmp_dir, normalizing whatever format OBS gave us (we
-    ask for PNG, the safest universally-supported option) to match every
-    other image Wink produces. Callers that want an overlaid "video
-    poster" variant should call make_poster_copy() on the result --
-    this function's own output backs anki_picture_field directly, and
-    must stay unmodified."""
+    """Decodes a base64 `data:image/...;base64,...` URL and saves it as a
+    plain JPEG (no overlay) in tmp_dir, normalizing whatever source
+    format it came from to match every other image Wink produces. Not
+    currently called -- ffmpeg_capture.Recorder's screenshot path writes
+    JPEG files directly rather than producing a data URL (that shape was
+    specific to the old OBS-based Recorder's GetSourceScreenshot call,
+    see archive/obs-integration/) -- kept as a small, still-useful
+    utility in case a future capture source hands back a data URL again.
+    Callers that want an overlaid "video poster" variant should call
+    make_poster_copy() on the result -- this function's own output backs
+    anki_picture_field directly, and must stay unmodified."""
     from PIL import Image
 
     _, _, b64data = data_url.partition(",")

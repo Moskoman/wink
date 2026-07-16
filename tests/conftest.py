@@ -6,33 +6,29 @@ Shared pytest setup for Wink's test suite.
 Two things happen here, both deliberate:
 
 1. wink/ is added to sys.path so test files can `import anki_client`,
-   `import obs_client`, etc. directly, matching how the app itself
+   `import ffmpeg_capture`, etc. directly, matching how the app itself
    imports these modules (flat, no package prefix -- see wink.py's own
    imports).
 
-2. obsws_python and keyboard are replaced with lightweight fakes BEFORE
-   any test file imports obs_client.py or wink.py. This is not a sandbox
-   workaround -- it's a deliberate design choice so the suite stays
-   runnable in a plain CI container that doesn't have OBS or a real
-   keyboard hook available, the same way a unit test for a database
-   client shouldn't require a live database. Tests that need to verify
-   real interaction with these libraries' actual runtime behavior
-   (does add_hotkey's suppression really work, does GetSourceScreenshot
-   really return what we expect) are exactly the kind of thing that
-   can't be meaningfully unit-tested anyway -- those need a real Windows
-   machine with real OBS/Anki running, which is what manual testing
-   after each release is still for. What CAN be verified here is Wink's
-   OWN logic: does it call these libraries with the right arguments, does
-   it react correctly to what they return or raise.
+2. keyboard is replaced with a lightweight fake BEFORE any test file
+   imports wink.py. This is not a sandbox workaround -- it's a
+   deliberate design choice so the suite stays runnable in a plain CI
+   container without a real keyboard hook available, the same way a
+   unit test for a database client shouldn't require a live database.
+   Tests that need to verify real interaction with `keyboard`'s actual
+   runtime behavior (does add_hotkey's suppression really work) are
+   exactly the kind of thing that can't be meaningfully unit-tested
+   anyway -- that needs a real Windows machine, which is what manual
+   testing after each release is still for. What CAN be verified here is
+   Wink's OWN logic: does it call `keyboard` with the right arguments,
+   does it react correctly to what fires.
 
-   obsws_python's fake only defines `ReqClient` as a bare placeholder
-   class -- obs_client.py never instantiates it directly in tests (tests
-   construct a Recorder and swap in their own fake .client), so nothing
-   about ReqClient's real behavior needs to be faked, only its mere
-   importability.
+   (obsws_python's fake was removed along with obs_client.py -- see
+   archive/obs-integration/ -- once OBS was replaced entirely by
+   ffmpeg_capture.py's ddagrab+PyAudioWPatch Recorder.)
 
-   keyboard's fake is a bit more capable (see FakeKeyboardModule below)
-   since tests/test_wink.py actually asserts on what gets registered.
+   See FakeKeyboardModule below; tests/test_wink.py asserts on exactly
+   what gets registered through it.
 
 tkinter is NOT stubbed here. window.py (and, transitively, wink.py,
 which imports it) genuinely needs real Tk to do anything meaningful, and
@@ -55,22 +51,6 @@ from pathlib import Path
 WINK_DIR = Path(__file__).resolve().parent.parent / "wink"
 if str(WINK_DIR) not in sys.path:
     sys.path.insert(0, str(WINK_DIR))
-
-
-def _install_obsws_python_stub():
-    if "obsws_python" in sys.modules:
-        return
-    stub = types.ModuleType("obsws_python")
-
-    class ReqClient:  # pragma: no cover -- never actually instantiated by tests
-        def __init__(self, *args, **kwargs):
-            raise RuntimeError(
-                "obsws_python.ReqClient is a test stub and should never be constructed directly -- "
-                "tests should build a Recorder and assign a fake object to its .client attribute instead."
-            )
-
-    stub.ReqClient = ReqClient
-    sys.modules["obsws_python"] = stub
 
 
 class FakeKeyboardModule(types.ModuleType):
@@ -115,5 +95,4 @@ def _install_keyboard_stub():
     sys.modules["keyboard"] = FakeKeyboardModule()
 
 
-_install_obsws_python_stub()
 _install_keyboard_stub()

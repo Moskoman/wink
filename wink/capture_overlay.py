@@ -9,9 +9,9 @@ Settings' hotkey section, the main window's hint text, etc.).
 Each dot is invisible until its capture type is actually doing something,
 then cycles through up to four states as that capture progresses:
 
-  capturing  -- while the hotkey is held and OBS is recording (Video/
-                Audio) or the GetSourceScreenshot request is in flight
-                (Screenshot). Shows a *per-type* icon -- video/audio/
+  capturing  -- while the hotkey is held and ddagrab/WASAPI are
+                recording (Video/Audio) or a screenshot capture is in
+                flight (Screenshot). Shows a *per-type* icon -- video/audio/
                 screenshot each get their own distinct animation here,
                 since this is the one state where which of the three
                 dots is lit actually matters visually, not just which
@@ -38,7 +38,7 @@ identity missing falls all the way back to the original placeholder
 Canvas drawing (pulsing dot/spinning ring/check/X), so the overlay is
 always fully functional either way. The public surface every path uses
 is just set_state(capture_type, state), so this fallback is invisible to
-obs_client.py/window.py.
+ffmpeg_capture.py/window.py.
 
 Thread-safety: exactly like WinkWindow, nothing here is safe to touch
 from a background thread directly. WinkWindow owns the actual queueing

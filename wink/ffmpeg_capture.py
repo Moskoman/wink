@@ -1,62 +1,82 @@
 """
 ffmpeg_capture.py
 
-Experimental ddagrab (video) + PyAudioWPatch (audio) capture path --
-Wink's candidate replacement for OBS, evaluated here on its own dedicated
-test hotkey (see config.py's hotkey_test_ffmpeg / wink.py's
-register_hotkeys) before any decision is made to actually replace
-obs_client.Recorder's OBS-based capture.
+Wink's capture engine -- ddagrab (video) + PyAudioWPatch (audio), driving
+all four hotkeys (Video/Audio/Everything/Screenshot). Replaces OBS
+entirely as of this module's Recorder class; see archive/obs-integration/
+for the retired OBS-based implementation and why it was replaced.
 
 Why two separate tools instead of one: ffmpeg has no native WASAPI
 loopback input on Windows (confirmed via ffmpeg's own open feature
 request, trac ticket #9408 -- unmerged), so "record system audio" and
 "record the screen" can't come from a single ffmpeg invocation the way
-OBS's one recording (which captures both internally) does. ddagrab
+OBS's one recording (which captures both internally) did. ddagrab
 (a GPU-based DXGI Desktop Duplication capture, the same underlying
-Windows API OBS's own Display Capture uses) was confirmed working
-against DRM-protected content that gdigrab (older BitBlt-based capture)
-could not see. PyAudioWPatch is a PortAudio fork with WASAPI loopback
-support built directly into the library, so audio capture needs no
-virtual-cable driver or Stereo-Mix-enabled hardware -- it works via the
-Windows Core Audio engine itself, which every driver has, regardless of
-whether the driver vendor bothered to expose a Stereo Mix recording
-device.
+Windows API OBS's own Display Capture used) is confirmed working against
+DRM-protected content that gdigrab (older BitBlt-based capture) could
+not see -- requires ffmpeg 6.0+ and Windows 8+ (see wink/vendor/ffmpeg/,
+a pinned known-good build committed directly into the repo -- see
+fetch_ffmpeg.py's docstring for the two approaches that were tried and
+rejected before landing on vendoring the binary itself). PyAudioWPatch is
+a PortAudio fork with WASAPI loopback support built directly into the
+library, so audio capture needs no virtual-cable driver or Stereo-Mix-
+enabled hardware -- it works via the Windows Core Audio engine itself,
+which every driver has, regardless of whether the driver vendor bothered
+to expose a Stereo Mix recording device.
 
-The cost of splitting into two independent captures: there's no shared
-clock the way there is inside one OBS recording, so video and audio can
-start at slightly different real-world moments and need to be
-re-aligned afterward. This first pass uses the simplest possible fix --
+The cost of capturing video and audio as two independent processes:
+there's no shared clock the way there was inside one OBS recording, so
+video and audio can start at slightly different real-world moments and
+need to be re-aligned afterward. This uses the simplest possible fix --
 each capture records the wall-clock time it actually started, and
 _compute_trim_seconds() trims whichever stream started first so both
 remaining halves begin at the same real moment. This is a naive
 approach: it corrects the START offset but does nothing about clock
 drift accumulating over a longer capture (video framerate and audio
 sample rate are governed by different hardware clocks that aren't
-locked together) -- see the project chat's sync discussion for the
-alternative (piping PyAudioWPatch's PCM into the same ffmpeg process as
-ddagrab, so ffmpeg's own muxer timestamps both streams as they arrive).
-That's real, more involved plumbing deliberately deferred until this
-naive version is empirically tested (see the AV-sync test plan from
-that discussion) and the simpler approach is shown to actually need it.
+locked together) -- deliberately deferred until this naive version is
+shown to actually need something more involved (piping PyAudioWPatch's
+PCM directly into the same ffmpeg process as ddagrab, so ffmpeg's own
+muxer timestamps both streams as they arrive).
 
-Once a single muxed source file exists, everything downstream is the
-EXACT same, already-tested pipeline OBS-based capture uses --
-media.prepare_for_anki / extract_thumbnail / extract_audio /
-make_poster_copy, and anki_client.send_capture_to_anki via
-obs_client._attach_with_retry / _toast_message. Only the CAPTURE
-mechanism is new here; the encode-for-Anki and error-handling/retry
-machinery is entirely reused, not reimplemented.
+Four independent hotkeys, one shared Recorder:
+  - Video:      hold to record, release to send. Attaches video + poster
+                (+ audio, if an audio field is configured) to the most
+                recently modified note. Poster/picture is the 10th frame
+                (frame_index=9) after the button is pressed.
+  - Audio:      hold to record, release to send -- skips ddagrab entirely
+                (no video capture at all, not even discarded afterward --
+                a real efficiency win over OBS, which always recorded
+                video internally even for audio-only capture since it
+                only had one recording output). Only the extracted audio
+                is attached; no video/poster.
+  - Everything: hold to record, release to send -- same pipeline as
+                Video, except the poster/picture comes from the 17th
+                frame (frame_index=16) instead of Video's 10th-frame
+                default. One hotkey for "just capture all of it."
+  - Screenshot: press once, instantly. Works even while a Video/
+                Everything recording is in progress -- see
+                capture_screenshot()'s docstring for how, without
+                needing a second concurrent Desktop Duplication session
+                (uncertain whether a given GPU/driver even permits two of
+                those against the same output at once, and not worth
+                gambling on).
 
-Deliberately its own small, self-contained class (FfmpegAvCapture)
-rather than a new mode bolted onto obs_client.Recorder: it shares no
-hardware or state with OBS-based recording (no contention over a single
-OBS recording output the way video/audio/everything hotkeys have with
-each other), and keeping it fully separate means this experimental path
-can't destabilize Recorder's already-tested state machine. Only
-supports one mode -- hold to record video+audio, release to encode and
-attach -- no audio-only/everything/screenshot equivalents yet.
+Video, Audio, and Everything share one Recorder state machine and can't
+run concurrently with each other (mirrors OBS-based Wink's original
+behavior, where they shared OBS's single recording output) -- see
+_CaptureState and start()'s IDLE guard. Screenshot doesn't touch that
+state machine's mutual exclusion at all, so it works regardless of
+whether a recording is in progress.
+
+Once a single muxed source file exists (Video/Everything) or a raw WAV
+(Audio), everything downstream is the same pipeline: media.
+prepare_for_anki / extract_thumbnail / extract_audio / make_poster_copy,
+and anki_client.send_capture_to_anki / send_screenshot_as_poster via
+capture_common._attach_with_retry / _toast_message.
 """
 
+import concurrent.futures
 import enum
 import logging
 import os
@@ -70,21 +90,19 @@ import wave
 
 import anki_client
 import media
+from capture_common import _attach_with_retry, _new_corr_id, _toast_message
 from errors import UserError
-from obs_client import _attach_with_retry, _new_corr_id, _toast_message
 
 logger = logging.getLogger("wink")
 
 
 class _CaptureState(enum.Enum):
-    """FfmpegAvCapture's own minimal 3-state lifecycle -- deliberately
-    NOT obs_client.RecorderState (that enum's DISCONNECTED doesn't apply
-    here; there's nothing to "connect" ahead of time, ffmpeg/PyAudioWPatch
-    are just invoked on demand). PROCESSING exists for the exact same
-    reason obs_client.Recorder's does (see its module docstring): a
-    second hotkey press must be rejected immediately while the previous
-    capture's mux/transcode/attach pipeline is still running, not
-    silently queued behind a lock."""
+    """Recorder's minimal 3-state lifecycle -- no DISCONNECTED (there's
+    nothing to "connect" to ahead of time; ffmpeg/PyAudioWPatch are just
+    invoked on demand). PROCESSING exists so a second hotkey press during
+    the still-running mux/transcode/attach pipeline is rejected
+    immediately, not silently queued behind a lock -- same reasoning the
+    old OBS-based Recorder's RecorderState used."""
     IDLE = "idle"
     RECORDING = "recording"
     PROCESSING = "processing"
@@ -93,8 +111,8 @@ class _CaptureState(enum.Enum):
 def _compute_trim_seconds(video_start_ts, audio_start_ts):
     """Given the wall-clock time.time() each capture actually started
     (or as close to "actually started" as each capture mechanism lets us
-    observe -- see FfmpegAvCapture.start()'s docstring for the caveats
-    on precision), returns (video_trim, audio_trim): how many seconds to
+    observe -- see _start_ddagrab()'s docstring for the caveats on
+    precision), returns (video_trim, audio_trim): how many seconds to
     cut off the FRONT of each stream so both streams' remaining content
     begins at the same real-world moment. Whichever stream started
     first gets a positive trim; the other gets 0.0. Trimming (rather
@@ -102,10 +120,10 @@ def _compute_trim_seconds(video_start_ts, audio_start_ts):
     inventing content neither capture actually has for that gap.
 
     Defensive against either timestamp being None (shouldn't happen in
-    practice -- FfmpegAvCapture.start() never reaches RECORDING unless
-    both captures started successfully -- but a missing timestamp here
-    would otherwise raise a TypeError deep inside the capture-stop
-    pipeline, which is a worse failure than just skipping the trim)."""
+    practice -- Recorder.start() never reaches RECORDING unless both
+    captures started successfully -- but a missing timestamp here would
+    otherwise raise a TypeError deep inside the capture-stop pipeline,
+    which is a worse failure than just skipping the trim)."""
     if video_start_ts is None or audio_start_ts is None:
         logger.warning("Missing a capture start timestamp -- skipping AV trim (video=%s, audio=%s).", video_start_ts, audio_start_ts)
         return 0.0, 0.0
@@ -115,22 +133,53 @@ def _compute_trim_seconds(video_start_ts, audio_start_ts):
     return 0.0, -diff  # video started after (or at the same instant as) audio
 
 
-def _ddagrab_video_cmd(ffmpeg_exe, output_path, framerate=30):
+def _ddagrab_video_cmd(ffmpeg_exe, output_path, latest_frame_path, framerate=30):
     """ddagrab is a lavfi source wrapping DXGI Desktop Duplication
     (GPU-based, the same underlying Windows API OBS's Display Capture
-    uses) -- confirmed by hand against DRM-protected content that
+    used) -- confirmed by hand against DRM-protected content that
     gdigrab (the older BitBlt-based capture) could not see. Encodes to a
     fast intermediate codec (libx264 ultrafast) rather than straight to
     the final VP9/Opus Anki format -- real-time VP9 software encoding
     can't reliably keep up with live capture, so this mirrors the same
-    "fast intermediate now, quality transcode after stop()" shape
-    Wink's OBS path already uses (see media.prepare_for_anki, called on
-    the muxed result in FfmpegAvCapture.stop())."""
+    "fast intermediate now, quality transcode after stop()" shape the
+    old OBS-based recording used (see media.prepare_for_anki, called on
+    the muxed result in Recorder.stop()).
+
+    A second output is always attached, writing to latest_frame_path: the
+    same captured frames are split (ffmpeg's own `split` filter, zero
+    extra capture cost -- no second Desktop Duplication session) into a
+    ~1fps side stream that continuously overwrites a single rolling JPEG
+    via the image2 muxer's -update 1. This is what lets
+    capture_screenshot() take a screenshot DURING this recording without
+    starting a second, concurrent ddagrab process -- see
+    capture_screenshot()'s docstring for the full reasoning (this was a
+    hard requirement: screenshots must work mid-recording, and gambling
+    on whether a given GPU/driver permits two concurrent Desktop
+    Duplication sessions against the same output was the alternative)."""
+    filter_complex = (
+        "[0:v]hwdownload,format=bgra,format=yuv420p,split=2[rec][shotsrc];"
+        "[shotsrc]fps=1[shot]"
+    )
+    return [
+        ffmpeg_exe, "-y",
+        "-f", "lavfi", "-i", f"ddagrab=output_idx=0:framerate={framerate}",
+        "-filter_complex", filter_complex,
+        "-map", "[rec]", "-c:v", "libx264", "-preset", "ultrafast", output_path,
+        "-map", "[shot]", "-f", "image2", "-update", "1", "-q:v", "5", latest_frame_path,
+    ]
+
+
+def _ddagrab_screenshot_cmd(ffmpeg_exe, output_path, framerate=1):
+    """A fresh, short-lived single-frame ddagrab capture -- used by
+    capture_screenshot() when there's no in-progress Video/Everything
+    recording to piggyback a rolling frame off of: either Wink is idle,
+    or the active recording is Audio-only (which never starts ddagrab at
+    all, see Recorder.start())."""
     return [
         ffmpeg_exe, "-y",
         "-f", "lavfi", "-i", f"ddagrab=output_idx=0:framerate={framerate}",
         "-vf", "hwdownload,format=bgra,format=yuv420p",
-        "-c:v", "libx264", "-preset", "ultrafast",
+        "-frames:v", "1", "-q:v", "5",
         output_path,
     ]
 
@@ -160,8 +209,8 @@ class _DdagrabHandle:
        "didn't stop gracefully on 'q' -- terminating" warning that led
        nowhere useful. Continuously draining stderr on its own thread
        prevents this regardless of how long the hotkey is held.
-    2. It gives stop_ddagrab()/FfmpegAvCapture.stop() something to show
-       the user (and put in the log) when ddagrab exits early or never
+    2. It gives _stop_ddagrab()/Recorder.stop() something to show the
+       user (and put in the log) when ddagrab exits early or never
        produces output_path -- ddagrab can fail for reasons that have
        nothing to do with Wink's own code (wrong output_idx, Desktop
        Duplication unavailable over RDP/on this GPU driver, an
@@ -190,7 +239,7 @@ class _DdagrabHandle:
         return "".join(self._stderr_lines)
 
 
-def _start_ddagrab(output_path, framerate=30):
+def _start_ddagrab(output_path, latest_frame_path, framerate=30):
     """Spawns a long-running ffmpeg ddagrab capture, left running (no
     -t) until _stop_ddagrab() tells it to finish -- a capture's length
     is however long the hotkey is held, not known up front. Returns a
@@ -199,12 +248,12 @@ def _start_ddagrab(output_path, framerate=30):
     (there's unavoidable process spin-up latency -- ffmpeg loading,
     DXGI initializing -- between Popen() returning and the first real
     frame being grabbed) rather than a precise first-frame timestamp.
-    Good enough for the naive trim-based sync this first pass uses; see
-    this module's docstring for the more precise alternative if that
-    turns out not to be good enough."""
+    Good enough for the naive trim-based sync this uses; see this
+    module's docstring for the more precise alternative if that turns
+    out not to be good enough."""
     media.require_ffmpeg()
     ffmpeg_exe = media.get_ffmpeg_exe()
-    cmd = _ddagrab_video_cmd(ffmpeg_exe, output_path, framerate)
+    cmd = _ddagrab_video_cmd(ffmpeg_exe, output_path, latest_frame_path, framerate)
     proc = subprocess.Popen(cmd, **_popen_kwargs())
     start_ts = time.time()
     return _DdagrabHandle(proc, start_ts)
@@ -243,11 +292,10 @@ def _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr
     _compute_trim_seconds) so playback starts at the moment both
     streams were actually running. Not a frame-perfect correction --
     see this module's docstring -- just the naive timestamp-based
-    approach this first pass uses. Video is stream-copied (no quality
-    loss, no time spent re-encoding here); the real transcode to Anki's
-    WebM/VP9/Opus format happens afterward via media.prepare_for_anki
-    on this muxed file, exactly like OBS's already-muxed recording does
-    today."""
+    approach this uses. Video is stream-copied (no quality loss, no time
+    spent re-encoding here); the real transcode to Anki's WebM/VP9/Opus
+    format happens afterward via media.prepare_for_anki on this muxed
+    file."""
     media.require_ffmpeg()
     ffmpeg_exe = media.get_ffmpeg_exe()
     muxed_path = os.path.join(tmp_dir, "muxed.mkv")
@@ -267,6 +315,19 @@ def _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr
     return muxed_path
 
 
+def _capture_single_frame(tmp_dir, corr_id):
+    """See _ddagrab_screenshot_cmd's docstring -- the no-side-channel
+    screenshot fallback path."""
+    media.require_ffmpeg()
+    ffmpeg_exe = media.get_ffmpeg_exe()
+    out_path = os.path.join(tmp_dir, "screenshot.jpg")
+    cmd = _ddagrab_screenshot_cmd(ffmpeg_exe, out_path)
+    result = media.run_ffmpeg(cmd)
+    if result.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+        raise RuntimeError(f"ffmpeg single-frame screenshot capture failed:\n{result.stderr[-1000:]}")
+    return out_path
+
+
 class _WasapiLoopbackCapture:
     """Records the current default output device's WASAPI loopback
     ("what you hear") to a WAV file, using PyAudioWPatch. Device lookup
@@ -280,8 +341,8 @@ class _WasapiLoopbackCapture:
 
     Import of pyaudiowpatch is deferred to construction time (not done
     at module level) so the rest of Wink still imports/runs fine on a
-    machine that hasn't installed it yet -- only this specific test
-    hotkey fails, with a clear message (see FfmpegAvCapture.start())."""
+    machine that hasn't installed it yet -- only capture itself fails,
+    with a clear message (see Recorder.start())."""
 
     def __init__(self, output_path):
         import pyaudiowpatch as pyaudio  # deferred -- see class docstring
@@ -344,23 +405,43 @@ class _WasapiLoopbackCapture:
         return self.start_ts
 
 
-class FfmpegAvCapture:
-    """See this module's docstring for the full design. cfg/callback
-    shape mirrors obs_client.Recorder (on_state_change/on_card_sent/
-    on_error/on_capture_state) so it plugs into the same window/tray
-    status surfaces without any changes there -- on_capture_state calls
-    always use "video" as the capture_type, the same slot the
-    "everything" mode already shares in capture_overlay, since there's
-    no dedicated overlay slot for this experimental path yet."""
+class Recorder:
+    """Wink's single capture engine, replacing the old OBS-based
+    Recorder (see archive/obs-integration/). Same public surface that
+    class had (start(mode)/stop(mode)/capture_screenshot()/
+    is_recording/connected), same constructor signature
+    (cfg/on_state_change/on_card_sent/on_error/on_capture_state), so
+    wink.py's wiring, window.py, and tray.py all plug into this exactly
+    the way they did before -- only the capture mechanism underneath
+    changed, from an OBS WebSocket connection to ddagrab+PyAudioWPatch
+    subprocesses invoked directly.
+
+    `connected` is vestigial here (always True) -- there's nothing to
+    "connect" to ahead of time the way there was with OBS, but tray.py
+    and window.py's startup status broadcast still read it, so it stays
+    as a trivial property rather than requiring changes in both places
+    for something that's now always true.
+
+    See this module's docstring for the full per-mode behavior and the
+    screenshot-during-recording design."""
 
     def __init__(self, cfg, on_state_change=None, on_card_sent=None, on_error=None, on_capture_state=None):
         self.cfg = cfg
         self.state = _CaptureState.IDLE
         self.lock = threading.Lock()
-        self._corr_id = None
+        self.active_mode = None  # "video"/"audio"/"everything" -- which hotkey started the current recording
+        self._corr_id = None  # set at start(), reused through stop() for this same capture
+        # True once a manual screenshot has been taken during the recording
+        # currently in progress -- reset at the start of every new
+        # recording. Checked in stop() so that deliberate screenshot isn't
+        # immediately overwritten by the recording's own auto-extracted
+        # poster/picture once it finishes.
+        self._screenshot_during_recording = False
+        self.safety_timer = None
         self._tmp_dir = None
         self._video_path = None
         self._audio_path = None
+        self._latest_frame_path = None  # rolling ~1fps JPEG a Video/Everything capture's ffmpeg keeps overwriting
         self._video_handle = None
         self._audio_capture = None
         self.on_state_change = on_state_change or (lambda state: None)
@@ -368,22 +449,77 @@ class FfmpegAvCapture:
         self.on_error = on_error or (lambda message: None)
         self.on_capture_state = on_capture_state or (lambda capture_type, state: None)
 
-    def start(self):
+    @property
+    def connected(self):
+        """Always True -- see class docstring. Kept as a property (not a
+        plain attribute) so it stays a drop-in read for tray.py/window.py,
+        exactly like the OBS-based Recorder's own derived property."""
+        return True
+
+    @property
+    def is_recording(self):
+        return self.state == _CaptureState.RECORDING
+
+    def _emit_capture_state(self, mode, state):
+        """Fires on_capture_state for `mode`, and also mirrors it onto
+        "audio" whenever mode is "video" -- a video capture's audio
+        track is always being recorded right alongside the video one
+        even though only the video hotkey was held, so the audio dot
+        should reflect that instead of staying dark for the whole
+        capture. One-directional on purpose: an audio-only capture
+        (mode == "audio") does NOT mirror onto "video".
+
+        "everything" isn't a slot the overlay knows about at all (see
+        capture_overlay.SLOT_ORDER) -- it's reported to the overlay as
+        "video" (plus the same audio mirroring above), since that's
+        exactly what's visibly happening while it's held."""
+        overlay_mode = "video" if mode == "everything" else mode
+        self.on_capture_state(overlay_mode, state)
+        if overlay_mode == "video":
+            self.on_capture_state("audio", state)
+
+    def _finish_capture(self):
+        """Must be called with self.lock held, at every exit point of a
+        capture stop() has claimed (success or any failure branch) --
+        clears the per-capture fields and moves back to IDLE, firing
+        on_state_change."""
+        self.active_mode = None
+        self._corr_id = None
+        self.state = _CaptureState.IDLE
+        self.on_state_change("idle")
+
+    def start(self, mode="video"):
+        """Starts a capture for `mode` ("video"/"audio"/"everything"),
+        unless a capture is already RECORDING or PROCESSING, in which
+        case this hotkey press is ignored (logged, not surfaced as an
+        error -- pressing a second hotkey while one's already held is a
+        normal thing to do, not a mistake worth a toast).
+
+        Audio-only mode skips ddagrab entirely (no video capture started
+        at all) -- a real efficiency win over the old OBS-based Recorder,
+        which always recorded video internally for every mode since OBS
+        only had one recording output. Video and Everything both start
+        ddagrab with the screenshot side-channel enabled (see
+        _ddagrab_video_cmd's docstring)."""
         with self.lock:
             if self.state != _CaptureState.IDLE:
-                logger.info("[ffmpeg-test] Already busy (state=%s) -- ignoring the test hotkey.", self.state.value)
+                logger.info(
+                    "Already busy (state=%s, mode=%s) -- ignoring the %s hotkey.",
+                    self.state.value, self.active_mode, mode,
+                )
                 return
 
             corr_id = _new_corr_id()
-            tmp_dir = tempfile.mkdtemp(prefix="wink_fftest_")
+            tmp_dir = tempfile.mkdtemp(prefix="wink_cap_")
             video_path = os.path.join(tmp_dir, "video.mp4")
             audio_path = os.path.join(tmp_dir, "audio.wav")
+            latest_frame_path = os.path.join(tmp_dir, "latest_frame.jpg")
 
             try:
                 media.require_ffmpeg()
             except UserError as e:
                 self.on_error(str(e))
-                self.on_capture_state("video", "error")
+                self._emit_capture_state(mode, "error")
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 return
 
@@ -392,108 +528,262 @@ class FfmpegAvCapture:
                 audio_capture.start()
             except ImportError:
                 self.on_error(
-                    "PyAudioWPatch isn't installed -- run 'pip install PyAudioWPatch' to use the ffmpeg test capture."
+                    "PyAudioWPatch isn't installed -- run 'pip install PyAudioWPatch' to capture audio."
                 )
-                self.on_capture_state("video", "error")
+                self._emit_capture_state(mode, "error")
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 return
             except Exception as e:
-                logger.error("[%s] stage=ffmpeg-test-audio-start failed: %s", corr_id, e)
+                logger.error("[%s] stage=audio-start failed: %s", corr_id, e)
                 self.on_error(f"Could not start WASAPI loopback audio capture: {e}")
-                self.on_capture_state("video", "error")
+                self._emit_capture_state(mode, "error")
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 return
 
-            try:
-                video_handle = _start_ddagrab(video_path)
-            except Exception as e:
-                logger.error("[%s] stage=ffmpeg-test-video-start failed: %s", corr_id, e)
-                self.on_error(f"Could not start ddagrab video capture: {e}")
-                self.on_capture_state("video", "error")
-                audio_capture.stop()
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                return
+            video_handle = None
+            if mode in ("video", "everything"):
+                try:
+                    video_handle = _start_ddagrab(video_path, latest_frame_path)
+                except Exception as e:
+                    logger.error("[%s] stage=video-start failed: %s", corr_id, e)
+                    self.on_error(f"Could not start screen capture: {e}")
+                    self._emit_capture_state(mode, "error")
+                    audio_capture.stop()
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    return
 
             self._corr_id = corr_id
             self._tmp_dir = tmp_dir
-            self._video_path = video_path
+            self._video_path = video_path if video_handle else None
             self._audio_path = audio_path
+            self._latest_frame_path = latest_frame_path if video_handle else None
             self._video_handle = video_handle
             self._audio_capture = audio_capture
+            self.active_mode = mode
+            self._screenshot_during_recording = False
             self.state = _CaptureState.RECORDING
 
-            logger.info("[%s] ffmpeg-test capture started (ddagrab + WASAPI loopback).", corr_id)
+            logger.info("[%s] %s capture started.", corr_id, mode)
             self.on_state_change("recording")
-            self.on_capture_state("video", "capturing")
+            self._emit_capture_state(mode, "capturing")
 
-    def stop(self):
-        """Only claiming the recording and moving RECORDING ->
-        PROCESSING happens under self.lock -- the slow mux/transcode/
-        Anki-attach pipeline that follows runs with the lock released,
-        for the exact same reason obs_client.Recorder.stop() does this
-        (see its docstring): a second hotkey press during that window
-        must see PROCESSING and be rejected immediately, not silently
-        queue behind the lock."""
+            self.safety_timer = threading.Timer(self.cfg.get("max_record_seconds", 60), self._safety_stop)
+            self.safety_timer.daemon = True
+            self.safety_timer.start()
+
+    def _safety_stop(self):
+        logger.warning("Hit max recording length (%ss), stopping automatically.", self.cfg.get("max_record_seconds", 60))
+        self.stop(mode=self.active_mode)
+
+    def stop(self, mode=None):
+        """Stops the current capture -- but only if `mode` matches
+        whichever mode actually started it (or mode is None, e.g. the
+        safety timer). This is what stops the audio hotkey's release from
+        cutting off a recording the video hotkey started, and vice versa.
+
+        Only claiming the recording and moving RECORDING -> PROCESSING
+        happens under self.lock -- the slow mux/transcode/Anki-attach
+        pipeline that follows runs with the lock released, so a second
+        hotkey press during that window sees PROCESSING and is rejected
+        immediately rather than silently queuing."""
         with self.lock:
             if self.state != _CaptureState.RECORDING:
                 return
+            if mode is not None and mode != self.active_mode:
+                return
+
+            active_mode = self.active_mode
             corr_id = self._corr_id
             tmp_dir = self._tmp_dir
             video_path = self._video_path
             audio_path = self._audio_path
             video_handle = self._video_handle
             audio_capture = self._audio_capture
+            skip_auto_poster = self._screenshot_during_recording
+            if self.safety_timer:
+                self.safety_timer.cancel()
             self._video_handle = None
             self._audio_capture = None
+            self._latest_frame_path = None  # side channel stops being live once the recording stops
             self.state = _CaptureState.PROCESSING
+            self.on_state_change("processing")
+            self._emit_capture_state(active_mode, "processing")
         # Lock released here.
 
         audio_start_ts = audio_capture.stop() if audio_capture else None
-        _stop_ddagrab(video_handle)
-
-        self.on_state_change("processing")
-        self.on_capture_state("video", "processing")
+        if video_handle:
+            _stop_ddagrab(video_handle)
 
         try:
-            if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
-                stderr_full = video_handle.stderr_text() if video_handle else ""
-                logger.error("[%s] stage=ddagrab-missing-output ddagrab's full stderr:\n%s", corr_id, stderr_full)
-                raise RuntimeError(
-                    "ddagrab produced no video output -- see wink log (line above this one) for its full ffmpeg "
-                    f"stderr.\nLast part of it:\n{stderr_full[-800:]}"
+            if active_mode == "audio":
+                logger.info("[%s] stage=media-prep starting (audio-only).", corr_id)
+                if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+                    raise RuntimeError("Audio capture produced no output -- see wink log for details.")
+                try:
+                    mp3_path = media.extract_audio(audio_path, tmp_dir)
+                except Exception as e:
+                    raise RuntimeError(f"Audio extraction failed: {e}") from e
+                logger.info("[%s] stage=media-prep done.", corr_id)
+                note_id = _attach_with_retry(
+                    lambda nid: anki_client.send_capture_to_anki(
+                        self.cfg, audio_path=mp3_path, note_id=nid, corr_id=corr_id
+                    ),
+                    corr_id,
                 )
-            video_trim, audio_trim = _compute_trim_seconds(video_handle.start_ts, audio_start_ts)
-            logger.info("[%s] stage=av-mux trimming video=%.3fs audio=%.3fs to align.", corr_id, video_trim, audio_trim)
-            muxed_path = _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr_id)
+            else:
+                # Covers both "video" and "everything" -- same pipeline
+                # (mux + encode + poster + optional audio), the only
+                # difference being which frame becomes the poster/
+                # picture: "everything" uses the 17th frame after the
+                # button is pressed (index 16, 0-indexed) instead of
+                # "video"'s 10th-frame (index 9) default.
+                if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
+                    stderr_full = video_handle.stderr_text() if video_handle else ""
+                    logger.error("[%s] stage=video-missing-output ffmpeg's full stderr:\n%s", corr_id, stderr_full)
+                    raise RuntimeError(
+                        "Screen capture produced no video output -- see wink log (line above this one) for its "
+                        f"full ffmpeg stderr.\nLast part of it:\n{stderr_full[-800:]}"
+                    )
+                video_trim, audio_trim = _compute_trim_seconds(video_handle.start_ts, audio_start_ts)
+                logger.info("[%s] stage=av-mux trimming video=%.3fs audio=%.3fs to align.", corr_id, video_trim, audio_trim)
+                muxed_path = _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr_id)
 
-            # From here on, this is the EXACT same pipeline OBS-based
-            # capture uses (see obs_client.Recorder.stop()) -- only the
-            # capture mechanism above is new.
-            send_path = media.prepare_for_anki(muxed_path, tmp_dir)
-            thumb_path = media.extract_thumbnail(muxed_path, tmp_dir, frame_index=9)
-            want_audio = bool((self.cfg.get("anki_audio_field") or "").strip())
-            extracted_audio_path = media.extract_audio(muxed_path, tmp_dir) if want_audio else None
-            poster_path = media.make_poster_copy(thumb_path, tmp_dir) if thumb_path else None
+                frame_index = 16 if active_mode == "everything" else 9
 
-            note_id = _attach_with_retry(
-                lambda nid: anki_client.send_capture_to_anki(
-                    self.cfg, video_path=send_path, thumb_path=thumb_path,
-                    poster_path=poster_path, audio_path=extracted_audio_path, note_id=nid, corr_id=corr_id,
-                ),
-                corr_id,
-            )
+                # skip_auto_poster (from self._screenshot_during_recording)
+                # means a manual screenshot already set the poster/
+                # picture fields for this capture -- don't extract or
+                # attach a competing auto-frame that would just overwrite
+                # it the moment this recording's own processing finishes.
+                #
+                # The WebM encode, thumbnail grab, and audio extraction
+                # are three independent ffmpeg invocations that all just
+                # read muxed_path and write their own separate file --
+                # run concurrently so total wall time is roughly the
+                # slowest of the three (almost always the video encode)
+                # instead of the sum of all three.
+                want_audio = bool((self.cfg.get("anki_audio_field") or "").strip())
+                logger.info(
+                    "[%s] stage=media-prep starting (video encode%s%s).", corr_id,
+                    "" if skip_auto_poster else " + poster (frame %d)" % frame_index,
+                    " + audio" if want_audio else "",
+                )
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                    video_future = executor.submit(media.prepare_for_anki, muxed_path, tmp_dir)
+                    thumb_future = (
+                        None if skip_auto_poster
+                        else executor.submit(media.extract_thumbnail, muxed_path, tmp_dir, frame_index)
+                    )
+                    audio_future = (
+                        executor.submit(media.extract_audio, muxed_path, tmp_dir) if want_audio else None
+                    )
+
+                    try:
+                        send_path = video_future.result()
+                    except Exception as e:
+                        raise RuntimeError(f"Video encode failed: {e}") from e
+                    thumb_path = thumb_future.result() if thumb_future else None  # never raises -- see extract_thumbnail
+                    if audio_future:
+                        try:
+                            extracted_audio_path = audio_future.result()
+                        except Exception as e:
+                            raise RuntimeError(f"Audio extraction failed: {e}") from e
+                    else:
+                        extracted_audio_path = None
+                logger.info("[%s] stage=media-prep done.", corr_id)
+
+                if skip_auto_poster:
+                    logger.info(
+                        "[%s] Skipping auto-poster: a screenshot was taken during this recording and "
+                        "already set the poster/picture fields.", corr_id,
+                    )
+
+                poster_path = media.make_poster_copy(thumb_path, tmp_dir) if thumb_path else None
+
+                note_id = _attach_with_retry(
+                    lambda nid: anki_client.send_capture_to_anki(
+                        self.cfg, video_path=send_path, thumb_path=thumb_path,
+                        poster_path=poster_path, audio_path=extracted_audio_path, note_id=nid, corr_id=corr_id,
+                    ),
+                    corr_id,
+                )
             self.on_card_sent(note_id)
-            self.on_capture_state("video", "success")
+            self._emit_capture_state(active_mode, "success")
         except Exception as e:
-            logger.error("[%s] ffmpeg-test capture failed: %s", corr_id, e)
+            logger.error("[%s] Capture failed: %s", corr_id, e)
             logger.error("[%s] (temp files, if any, left at %s in case you want to inspect them)", corr_id, tmp_dir)
             self.on_error(_toast_message(e, corr_id))
-            self.on_capture_state("video", "error")
+            self._emit_capture_state(active_mode, "error")
             with self.lock:
-                self.state = _CaptureState.IDLE
-            self.on_state_change("idle")
+                self._finish_capture()
             return
         shutil.rmtree(tmp_dir, ignore_errors=True)
         with self.lock:
-            self.state = _CaptureState.IDLE
-        self.on_state_change("idle")
+            self._finish_capture()
+
+    def capture_screenshot(self):
+        """Instant screenshot -- works even while a Video/Everything
+        recording is in progress, without starting a second concurrent
+        ddagrab/Desktop Duplication session (uncertain whether a given
+        GPU/driver even permits two of those against the same output at
+        once, and this sidesteps having to find out): if a Video/
+        Everything recording is currently RECORDING, its own ffmpeg
+        process is already continuously overwriting a rolling ~1fps
+        latest_frame.jpg (see _ddagrab_video_cmd's docstring) -- this
+        just copies that file directly. Otherwise (idle, or the active
+        recording is Audio-only, which never starts ddagrab at all)
+        falls back to a fresh, short-lived single-frame ddagrab capture.
+
+        Deliberately no "processing" capture-state transition (unlike
+        start()/stop()) -- a screenshot's post-capture work (a JPEG
+        resize/copy + a Pillow composite for the poster copy, then one
+        AnkiConnect call) finishes fast enough that a whole extra
+        indicator phase would just be a flash on screen.
+
+        If a video/everything recording is in progress when this
+        succeeds, marks self._screenshot_during_recording so that
+        recording's own stop() skips its auto-poster extraction instead
+        of overwriting what this screenshot just set (see stop())."""
+        corr_id = _new_corr_id()
+        self.on_capture_state("screenshot", "capturing")
+
+        tmp_dir = tempfile.mkdtemp(prefix="wink_shot_")
+        try:
+            with self.lock:
+                side_channel = self._latest_frame_path
+                mid_video_recording = self.state == _CaptureState.RECORDING and self.active_mode in ("video", "everything")
+
+            if mid_video_recording and side_channel and os.path.exists(side_channel):
+                logger.info("[%s] stage=screenshot-capture reusing in-progress recording's rolling frame.", corr_id)
+                plain_path = os.path.join(tmp_dir, "screenshot.jpg")
+                shutil.copyfile(side_channel, plain_path)
+            else:
+                logger.info("[%s] stage=screenshot-capture taking a fresh single-frame capture.", corr_id)
+                plain_path = _capture_single_frame(tmp_dir, corr_id)
+
+            poster_path = media.make_poster_copy(plain_path, tmp_dir)
+            note_id = _attach_with_retry(
+                lambda nid: anki_client.send_screenshot_as_poster(
+                    self.cfg, plain_path=plain_path, poster_path=poster_path, note_id=nid, corr_id=corr_id
+                ),
+                corr_id,
+            )
+            # Only mark "screenshot during recording" on success -- a
+            # failed screenshot didn't actually change the poster/picture
+            # fields, so the recording's own auto-poster should still be
+            # allowed to try (see stop()'s skip_auto_poster).
+            with self.lock:
+                if self.state == _CaptureState.RECORDING and self.active_mode in ("video", "everything"):
+                    self._screenshot_during_recording = True
+                    logger.info(
+                        "[%s] Screenshot landed mid-recording (%s) -- its auto-poster will be skipped on stop().",
+                        corr_id, self.active_mode,
+                    )
+            self.on_card_sent(note_id)
+            self.on_capture_state("screenshot", "success")
+        except Exception as e:
+            logger.error("[%s] Screenshot capture failed: %s", corr_id, e)
+            self.on_error(_toast_message(e, corr_id))
+            self.on_capture_state("screenshot", "error")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -20,10 +20,10 @@ positive this closes described in its docstring.
 get_last_card_summary() backs the "last card" panel in the main window,
 including fetching the poster image itself for the thumbnail preview.
 
-corr_id (a short per-capture correlation id minted by obs_client.py) is
-threaded through most functions here purely for log tagging -- grep
+corr_id (a short per-capture correlation id minted by capture_common.py)
+is threaded through most functions here purely for log tagging -- grep
 wink.log for "[cap-xxxxxxxx]" and every stage of one specific capture
-(OBS recording/screenshot, media prep, Anki lookup, media store, field
+(recording/screenshot, media prep, Anki lookup, media store, field
 write, verification) shows up together, in order, instead of being
 interleaved with unrelated log lines from other captures or the
 background "last card" refresh. Optional and defaults to None (a plain,
@@ -62,8 +62,8 @@ def anki_connect(url, action, **params):
         # AnkiConnect add-on isn't loaded, or Anki is momentarily busy
         # enough not to answer. All of those are things that either fix
         # themselves within a few seconds or are worth telling the user
-        # about directly -- see obs_client.py's _attach_with_retry, which
-        # is what actually retries on this.
+        # about directly -- see capture_common.py's _attach_with_retry,
+        # which is what actually retries on this.
         raise TransientUserError(
             f"Can't reach AnkiConnect at {url} -- make sure Anki is running with the AnkiConnect "
             f"add-on installed and enabled ({e.__class__.__name__})."
@@ -146,7 +146,7 @@ def _verify_fields_written(url, note_id, expected_fields, corr_id=None):
     if mismatches:
         # Transient -- per this function's own docstring, this is usually
         # a sync/collection-lock timing issue that clears up within a few
-        # seconds, so it's worth obs_client.py's _attach_with_retry
+        # seconds, so it's worth capture_common.py's _attach_with_retry
         # automatically trying again against this SAME note_id.
         raise TransientUserError(
             f"{tag}stage=anki-verify failed: AnkiConnect reported success, but re-reading note {note_id} shows "
@@ -202,8 +202,8 @@ def send_capture_to_anki(cfg, video_path=None, thumb_path=None, poster_path=None
     each optional depending on config), the audio-only hotkey passes just
     audio_path, and a video/everything capture that had a manual
     screenshot taken mid-recording passes thumb_path/poster_path as None
-    on purpose (see obs_client.Recorder.stop()) so it doesn't overwrite
-    that screenshot's already-attached poster.
+    on purpose (see ffmpeg_capture.Recorder.stop()) so it doesn't
+    overwrite that screenshot's already-attached poster.
 
     note_id: if None (the normal, first-attempt case), the target note is
     resolved as "most recently modified" the same as always. If given, it
@@ -214,8 +214,8 @@ def send_capture_to_anki(cfg, video_path=None, thumb_path=None, poster_path=None
     capture was meant for (because a retry silently re-resolved "most
     recent" and something else had touched Anki in between) would be a
     worse failure mode than just erroring out. note_id is how
-    obs_client.py's _attach_with_retry pins retries to the exact note the
-    first attempt resolved -- see its docstring.
+    capture_common.py's _attach_with_retry pins retries to the exact note
+    the first attempt resolved -- see its docstring.
 
     thumb_path and poster_path are two DIFFERENT files generated from the
     same source frame (see media.make_poster_copy): thumb_path is the

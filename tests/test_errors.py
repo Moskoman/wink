@@ -2,8 +2,8 @@
 test_errors.py
 
 Covers errors.py's UserError/TransientUserError classification -- the
-foundation the retry logic (obs_client._attach_with_retry) and toast
-formatting (obs_client._toast_message) both build on. See errors.py's
+foundation the retry logic (capture_common._attach_with_retry) and toast
+formatting (capture_common._toast_message) both build on. See errors.py's
 module docstring for the reasoning behind the "absence of UserError means
 pipe error" design.
 """
@@ -22,7 +22,7 @@ def test_transient_user_error_is_transient():
 
 
 def test_transient_user_error_is_a_user_error():
-    # This is what lets obs_client._toast_message's isinstance(e, UserError)
+    # This is what lets capture_common._toast_message's isinstance(e, UserError)
     # check catch both flavors uniformly, and what lets
     # anki_client.py's `except UserError as e:` note_id-backfill blocks
     # catch a TransientUserError too.

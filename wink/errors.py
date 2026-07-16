@@ -2,7 +2,8 @@
 errors.py
 
 A small error classification used throughout the capture pipeline
-(obs_client.py, anki_client.py, media.py) to answer two questions about
+(capture_common.py, ffmpeg_capture.py, anki_client.py, media.py) to
+answer two questions about
 any failure: (1) is this something a normal user could plausibly act on
 themselves, or is it a bug/inconsistency in Wink's own code that no
 amount of clicking around in Settings or Anki will fix, and (2) if it's
@@ -23,7 +24,7 @@ which is the safe default -- telling someone "this is your fault, go fix
 it" when we're not sure is worse than just admitting it needs a look and
 pointing at the log.
 
-See obs_client.py's _attach_with_retry() for how `transient` is used
+See capture_common.py's _attach_with_retry() for how `transient` is used
 (only TransientUserErrors get automatically retried) and _toast_message()
 for how the category changes what shows up in the on-screen toast.
 """
@@ -41,8 +42,8 @@ class UserError(Exception):
     anki_client.send_capture_to_anki/send_screenshot_as_poster). A retry
     can reuse this to reattach to the SAME note instead of re-resolving
     "most recently modified" from scratch, which matters -- see
-    obs_client.py's _attach_with_retry docstring for why re-resolving on
-    retry would be risky."""
+    capture_common.py's _attach_with_retry docstring for why re-resolving
+    on retry would be risky."""
     transient = False
 
     def __init__(self, message, note_id=None):

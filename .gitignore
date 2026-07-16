@@ -1,4 +1,4 @@
-# Wink local config (contains your OBS WebSocket password)
+# Wink local config (per-machine hotkeys/Anki field settings)
 wink/config.json
 
 # Wink's rotating log file (created at runtime -- see logging_setup.py)
@@ -24,4 +24,4 @@ venv/
 
 # OS cruft
 .DS_Store
-Thumbs.db
+Thumbs.

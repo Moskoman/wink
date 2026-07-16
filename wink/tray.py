@@ -22,8 +22,7 @@ import pystray
 logger = logging.getLogger("wink")
 
 STATE_COLORS = {
-    "disconnected": (150, 150, 150),   # grey  -- not connected to OBS yet
-    "idle": (0, 150, 136),             # teal  -- connected, ready
+    "idle": (0, 150, 136),             # teal  -- ready
     "recording": (211, 47, 47),        # red   -- recording now
     "processing": (245, 166, 35),      # amber -- converting/uploading
 }
@@ -78,12 +77,11 @@ def _recolor_logo(logo, target_rgb):
     """Retints `logo` to `target_rgb`: every pixel's hue is replaced with
     the target's hue, and saturation is rescaled so the logo's peak
     saturation lands on the target's saturation (value is left alone).
-    Rescaling saturation, not just swapping hue, matters for the grey
-    "disconnected" state specifically -- grey is achromatic (R=G=B), so
-    it has no real hue at all, and a pure hue-swap would leave the
-    original pink's full saturation in place and render disconnected as
-    red instead of grey. Scaling saturation down to ~0 for that state
-    desaturates the icon properly instead.
+    Rescaling saturation, not just swapping hue, matters for any
+    low-saturation target color -- a pure hue-swap alone would leave the
+    original pink's full saturation in place, which reads wrong for a
+    near-grey target. Scaling saturation down properly for those cases
+    desaturates the icon instead.
 
     The logo's white "wink" mark already has near-zero saturation, so
     scaling it (by any factor) keeps it at ~0 -- it stays white regardless
@@ -106,11 +104,10 @@ def _recolor_logo(logo, target_rgb):
 
 def build_icon_image(state):
     """The live tray icon -- Wink's logo, retinted to `state`'s color so
-    the tray keeps signalling connection/recording status at a glance
-    (grey/teal/red/amber), exactly like the icon did before the real logo
-    existed. Falls back to a simple drawn placeholder if the logo asset
-    isn't available for some reason, so the tray icon is never just
-    missing."""
+    the tray keeps signalling recording status at a glance (teal/red/
+    amber), exactly like the icon did before the real logo existed.
+    Falls back to a simple drawn placeholder if the logo asset isn't
+    available for some reason, so the tray icon is never just missing."""
     color = STATE_COLORS.get(state, STATE_COLORS["idle"])
     logo = _load_logo()
     if logo is not None:
@@ -143,8 +140,8 @@ def build_app_icon_image():
 
 class TrayIcon:
     """`window` must provide request_show() and request_quit() (both
-    thread-safe -- see window.py); `recorder` provides .connected /
-    .is_recording for the status line."""
+    thread-safe -- see window.py); `recorder` provides .is_recording for
+    the status line."""
 
     def __init__(self, window, recorder, log_path, version):
         self.window = window
@@ -153,7 +150,7 @@ class TrayIcon:
         self.version = version
         self.icon = pystray.Icon(
             "wink",
-            build_icon_image("idle" if recorder.connected else "disconnected"),
+            build_icon_image("idle"),
             f"Wink v{version}",
             menu=self._build_menu(),
         )
@@ -164,7 +161,6 @@ class TrayIcon:
             pystray.MenuItem(lambda item: self._status_label(), None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Open Wink", self._on_open, default=True),
-            pystray.MenuItem("Restart OBS Connection", self._on_restart_obs),
             pystray.MenuItem("Open Console (live log)", self._on_open_console),
             pystray.MenuItem("Open Config Folder", self._on_open_config_folder),
             pystray.Menu.SEPARATOR,
@@ -172,8 +168,6 @@ class TrayIcon:
         )
 
     def _status_label(self):
-        if not self.recorder.connected:
-            return "Status: not connected to OBS"
         if self.recorder.is_recording:
             return "Status: recording..."
         return "Status: idle"
@@ -186,10 +180,6 @@ class TrayIcon:
 
     def _on_open(self, icon, item):
         self.window.request_show()
-
-    def _on_restart_obs(self, icon, item):
-        logger.info("Restarting OBS connection (from tray menu)...")
-        self.recorder.connect()
 
     def _on_open_console(self, icon, item):
         if sys.platform != "win32":

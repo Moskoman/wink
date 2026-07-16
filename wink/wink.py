@@ -2,51 +2,45 @@
 """
 wink.py
 
-Wink -- push-to-talk video/audio/screenshot capture via OBS -> Anki.
+Wink -- push-to-talk video/audio/screenshot capture, straight to Anki.
 
-Four independent global hotkeys:
+Four independent global hotkeys, all driven by ffmpeg_capture.Recorder
+(ddagrab for video, PyAudioWPatch for WASAPI loopback audio -- no OBS
+involved; see archive/obs-integration/ for the retired OBS-based
+implementation this replaced):
   - Video:      hold to record, release to send. Attaches video + poster
                 (+ audio, if an audio field is configured) to the most
                 recently modified note.
-  - Audio:      hold to record (same OBS recording mechanism as video),
-                release to send -- but only the extracted audio is
+  - Audio:      hold to record, release to send -- no video capture is
+                started at all for this mode, only the extracted audio is
                 attached; no video/poster.
-  - Screenshot: press once, instantly. Grabs a screenshot straight from
-                OBS's current program scene (no recording involved) and
-                sets it as the new poster on the most recently modified
-                note, replacing whatever was there.
+  - Screenshot: press once, instantly. Works even mid-recording -- see
+                ffmpeg_capture.Recorder.capture_screenshot()'s docstring.
+                Replaces the poster on the most recently modified note.
   - Everything: hold to record, release to send -- same as Video, except
                 the poster/picture comes from the 17th frame after the
                 button was pressed rather than Video's 10th-frame
                 default. One hotkey for "just capture all of it."
 
-Video, audio, and everything share one OBS recording (OBS only has one
-recording output), so they can't run concurrently -- see
-obs_client.Recorder's active_mode tracking. Screenshot doesn't touch
-recording state at all, so it works even mid-capture.
+Video, audio, and everything share one Recorder and can't run
+concurrently with each other -- see ffmpeg_capture.Recorder's
+active_mode tracking. Screenshot doesn't touch that state at all, so it
+works even mid-capture.
 
-A fifth, experimental hotkey (hotkey_test_ffmpeg) captures via
-ffmpeg_capture.FfmpegAvCapture instead -- ddagrab (video) + PyAudioWPatch
-(WASAPI loopback audio) rather than OBS, evaluated here side by side with
-the OBS-based hotkeys above before any decision is made to actually
-replace them. See ffmpeg_capture.py's module docstring for the full
-design and its known limitations (naive AV sync, no audio-only/
-everything equivalents yet).
-
-Why OBS at all: some sites (DRM-protected streams like Crunchyroll) block
-in-browser frame capture at the GPU level. OBS's window/screen capture can
-still see real frames there (typically once hardware acceleration is
-turned off in the browser), and a global OS-level hotkey can't be stolen
-by a page's own JavaScript the way an in-page listener can.
+Why not just use the browser directly: some sites (DRM-protected streams
+like Crunchyroll) block in-browser frame capture at the GPU level.
+ddagrab's Desktop Duplication capture can still see real frames there,
+and a global OS-level hotkey can't be stolen by a page's own JavaScript
+the way an in-page listener can.
 
 Runs windowed: a dark-themed status window opens on launch, with a system
 tray icon alongside it for live status and quick access. Closing or
 minimizing the window sends Wink to the tray instead of exiting -- use the
-tray menu to reopen it or quit for real. Settings (OBS connection, Anki
-fields, all three hotkeys) are editable from the window itself -- no more
-hand-editing config.json for day-to-day changes. This module just wires
-the pieces together; see config.py, obs_client.py, media.py,
-anki_client.py, tray.py and window.py for the actual logic.
+tray menu to reopen it or quit for real. Settings (Anki fields, all four
+hotkeys) are editable from the window itself -- no more hand-editing
+config.json for day-to-day changes. This module just wires the pieces
+together; see config.py, ffmpeg_capture.py, media.py, anki_client.py,
+tray.py and window.py for the actual logic.
 
 Setup: see README.md in this folder.
 """
@@ -57,10 +51,8 @@ import threading
 import keyboard
 
 import config
-import obs_bundle
-from ffmpeg_capture import FfmpegAvCapture
+from ffmpeg_capture import Recorder
 from logging_setup import configure_logging, LOG_PATH
-from obs_client import Recorder
 from single_instance import SingleInstanceGuard
 from tray import TrayIcon
 from window import WinkWindow
@@ -68,7 +60,7 @@ from window import WinkWindow
 # Auto-bumped by scripts/bump_version.py on every commit (see that
 # script's docstring) -- not meant to be hand-edited day to day, though
 # a deliberate manual jump is harmless if ever needed.
-__version__ = "0.218"
+__version__ = "0.219"
 
 _hotkey_lock = threading.Lock()
 
@@ -103,49 +95,11 @@ def _hotkey_combo_string(hk):
     return "+".join(parts)
 
 
-def _maybe_start_bundled_obs(cfg, bundled_obs, logger):
-    """If Settings has OBS connection mode set to "bundle" (currently only
-    settable by hand-editing config.json -- the Settings UI toggle for
-    this is a later phase, see docs/obs_bundle_roadmap.md), starts a
-    Wink-managed portable OBS instance and overwrites cfg's obs_host/
-    obs_port/obs_password *in memory* with its connection details before
-    Recorder ever reads them. Deliberately does not call
-    config.save_config() with these -- they're per-session (a fresh
-    port+password every launch, see obs_bundle.BundledObs.start()), so
-    persisting them would be pointless (invalid next run) and would stomp
-    whatever the user's own "own install" fields hold if they switch
-    modes later.
-
-    If bundle mode is requested but start() fails (most likely: no
-    portable OBS downloaded yet -- Phase 3 of the roadmap isn't built, so
-    for now that means manually placing one at obs_bundle.BUNDLE_DIR),
-    cfg is left as-is and Recorder.connect() simply fails the same way it
-    would for any other bad connection details -- the right fallback
-    without any special-casing needed here."""
-    if cfg.get("obs_connection_mode") != "bundle":
-        return
-    result = bundled_obs.start()
-    if result is None:
-        logger.error(
-            "OBS connection mode is 'bundle' but the bundled OBS could not be started -- see the "
-            "warnings above. Falling back to whatever obs_host/obs_port/obs_password are currently set to."
-        )
-        return
-    host, port, password = result
-    cfg["obs_host"] = host
-    cfg["obs_port"] = port
-    cfg["obs_password"] = password
-
-
-def register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=None):
-    """(Re)registers all four global hotkeys against `recorder`, plus the
-    experimental ffmpeg-test hotkey against `ffmpeg_test_capture` if one
-    is given (main() always passes one; tests that don't care about it
-    can omit it, since it's a no-op when None -- see tests/test_wink.py).
-    Safe to call again after config changes -- unhooks everything first,
-    since the `keyboard` library doesn't give us a clean single-hotkey
-    swap and Wink is the only thing in this process using global hooks
-    anyway.
+def register_hotkeys(cfg, recorder, logger):
+    """(Re)registers all four global hotkeys against `recorder`. Safe to
+    call again after config changes -- unhooks everything first, since
+    the `keyboard` library doesn't give us a clean single-hotkey swap and
+    Wink is the only thing in this process using global hooks anyway.
 
     Pulled out of main() as a top-level function (it used to be a nested
     closure capturing recorder/logger implicitly) specifically so it's
@@ -173,7 +127,7 @@ def register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=None):
     start()/stop()/capture_screenshot() still run on background threads
     rather than directly in the hotkey callback -- stop() can take a few
     seconds (ffmpeg encoding, plus any Anki-attach retries -- see
-    obs_client._attach_with_retry), and blocking the hook thread for
+    capture_common._attach_with_retry), and blocking the hook thread for
     that long would delay every other hotkey, including the screenshot
     one, which is specifically meant to still work while a capture is
     being processed."""
@@ -220,44 +174,14 @@ def register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=None):
         keyboard.add_hotkey(shot_combo, on_shot_release, suppress=True, trigger_on_release=True)
         logger.info("Screenshot hotkey armed (suppressed): press %s to capture.", _combo_label(shk))
 
-        if ffmpeg_test_capture is not None:
-            ff_hk = cfg["hotkey_test_ffmpeg"]
-            ff_combo = _hotkey_combo_string(ff_hk)
-            # Debounced the same way the screenshot hotkey is (see
-            # on_shot_press above) -- OS key-repeat otherwise re-fires the
-            # press callback continuously while the combo is held, and
-            # since ffmpeg_test_capture.start() is a no-op once already
-            # recording, that was previously just log spam ("Already busy
-            # (state=recording)" dozens of times a second), not a
-            # functional bug -- but it drowned out real log output while
-            # debugging capture failures.
-            ff_state = {"down": False}
-
-            def on_ff_press():
-                if ff_state["down"]:
-                    return
-                ff_state["down"] = True
-                threading.Thread(target=ffmpeg_test_capture.start, daemon=True).start()
-
-            def on_ff_release():
-                ff_state["down"] = False
-                threading.Thread(target=ffmpeg_test_capture.stop, daemon=True).start()
-
-            keyboard.add_hotkey(ff_combo, on_ff_press, suppress=True, trigger_on_release=False)
-            keyboard.add_hotkey(ff_combo, on_ff_release, suppress=True, trigger_on_release=True)
-            logger.info(
-                "ffmpeg-test hotkey armed (suppressed): hold %s to record via ddagrab+PyAudioWPatch instead of OBS.",
-                _combo_label(ff_hk),
-            )
-
 
 def main():
     logger = configure_logging()
     logger.info("Wink v%s starting.", __version__)
 
-    # Checked before anything else touches config.json, OBS, or global
-    # hotkeys -- see single_instance.py's docstring for why running two
-    # instances at once is genuinely dangerous, not just untidy.
+    # Checked before anything else touches config.json or global hotkeys
+    # -- see single_instance.py's docstring for why running two instances
+    # at once is genuinely dangerous, not just untidy.
     guard = SingleInstanceGuard()
     if guard.already_running:
         logger.warning("Another Wink instance is already running -- focusing it and exiting.")
@@ -266,15 +190,9 @@ def main():
 
     cfg = config.load_config()
     if cfg.get("_first_run"):
-        logger.warning(
-            "First run -- created a default config.json. Open Settings from the window to set your "
-            "obs_password, then Wink will reconnect automatically."
-        )
+        logger.warning("First run -- created a default config.json. Open Settings from the window to review it.")
 
     window = WinkWindow(__version__, cfg)
-
-    bundled_obs = obs_bundle.BundledObs()
-    _maybe_start_bundled_obs(cfg, bundled_obs, logger)
 
     recorder = Recorder(
         cfg,
@@ -294,35 +212,18 @@ def main():
         tray_icon.set_state(state)
 
     recorder.on_state_change = broadcast_state
-    broadcast_state("idle" if recorder.connected else "disconnected")
-
-    # Experimental ddagrab+PyAudioWPatch capture path, on its own
-    # dedicated hotkey -- see ffmpeg_capture.py's module docstring.
-    # Constructed after tray_icon/broadcast_state exist so it can share
-    # the exact same status surfaces recorder uses directly, without
-    # needing the notify_window indirection recorder needed above (that
-    # was only necessary because recorder is built before tray_icon
-    # exists).
-    ffmpeg_test_capture = FfmpegAvCapture(
-        cfg,
-        on_state_change=broadcast_state,
-        on_card_sent=lambda note_id: window.refresh_last_card(ffmpeg_test_capture.cfg, note_id=note_id),
-        on_error=window.push_error,
-        on_capture_state=window.push_capture_state,
-    )
+    broadcast_state("idle")
 
     def handle_settings_saved(new_cfg):
         logger.info("Settings saved from the window -- applying changes.")
         config.save_config(new_cfg)
         recorder.cfg = new_cfg
-        ffmpeg_test_capture.cfg = new_cfg
-        register_hotkeys(new_cfg, recorder, logger, ffmpeg_test_capture=ffmpeg_test_capture)
-        recorder.connect()
+        register_hotkeys(new_cfg, recorder, logger)
         window.refresh_last_card(new_cfg)
 
     window.on_settings_saved = handle_settings_saved
 
-    register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=ffmpeg_test_capture)
+    register_hotkeys(cfg, recorder, logger)
     window.refresh_last_card(cfg)
 
     # Now that window exists, start listening for a second launch asking
@@ -336,7 +237,6 @@ def main():
 
     logger.info("Shutting down.")
     tray_icon.stop()
-    bundled_obs.stop()  # no-op if bundle mode was never started
     guard.release()
 
 

@@ -22,31 +22,13 @@ logger = logging.getLogger("wink")
 CONFIG_PATH = get_app_dir() / "config.json"
 
 DEFAULT_CONFIG = {
-    "obs_host": "localhost",
-    "obs_port": 4455,
-    "obs_password": "",
-    # "own" (default -- the obs_host/obs_port/obs_password above point at
-    # a user-installed, user-managed OBS, exactly as before) or "bundle"
-    # (Wink launches and owns a portable OBS itself -- see obs_bundle.py
-    # and docs/obs_bundle_roadmap.md). No Settings UI to toggle this yet
-    # (that's a later roadmap phase); for now it's only settable by
-    # hand-editing config.json, which is enough to test the bundle
-    # lifecycle end to end ahead of that UI existing.
-    "obs_connection_mode": "own",
     "hotkey_video": {"ctrl": True, "shift": True, "alt": False, "key": "x"},
     "hotkey_audio": {"ctrl": True, "shift": True, "alt": False, "key": "a"},
     "hotkey_screenshot": {"ctrl": True, "shift": True, "alt": False, "key": "s"},
     # "Everything": hold to record video, derive+attach audio from that
     # same recording, and use the 17th frame after the button is pressed
-    # as the poster/picture -- see obs_client.Recorder's "everything" mode.
+    # as the poster/picture -- see ffmpeg_capture.Recorder's "everything" mode.
     "hotkey_everything": {"ctrl": True, "shift": True, "alt": False, "key": "e"},
-    # Experimental: hold to record via ffmpeg_capture.FfmpegAvCapture
-    # (ddagrab + PyAudioWPatch) instead of OBS -- a separate, dedicated
-    # hotkey so this candidate OBS replacement can be evaluated side by
-    # side with the existing video hotkey rather than replacing it. No
-    # Settings UI to change this yet (test-only, see wink.py's
-    # register_hotkeys) -- hand-edit config.json if you want a different combo.
-    "hotkey_test_ffmpeg": {"ctrl": True, "shift": True, "alt": False, "key": "f"},
     "max_record_seconds": 60,
     "anki_field": "Video",
     "anki_poster_field": "VideoPoster",
@@ -92,8 +74,13 @@ def load_config():
         merged["hotkey_audio"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_audio"], cfg.get("hotkey_audio"))
         merged["hotkey_screenshot"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_screenshot"], cfg.get("hotkey_screenshot"))
         merged["hotkey_everything"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_everything"], cfg.get("hotkey_everything"))
-        merged["hotkey_test_ffmpeg"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_test_ffmpeg"], cfg.get("hotkey_test_ffmpeg"))
         merged.pop("hotkey", None)  # fully migrated -- don't write the old key back out
+        # obs_host/obs_port/obs_password/obs_connection_mode/hotkey_test_ffmpeg
+        # are all retired (OBS removed -- see archive/obs-integration/) --
+        # drop them from an old config.json rather than carrying them
+        # forward forever.
+        for _retired_key in ("obs_host", "obs_port", "obs_password", "obs_connection_mode", "hotkey_test_ffmpeg"):
+            merged.pop(_retired_key, None)
 
         merged["_first_run"] = first_run
         return merged

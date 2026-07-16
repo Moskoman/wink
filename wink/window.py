@@ -2,10 +2,9 @@
 window.py
 
 Wink's main window: live status, the "last card" panel (with thumbnail),
-and the settings screen (OBS connection, Anki fields, all three hotkeys,
-"Detect from OBS") -- no more hand-editing config.json for day-to-day
-changes. Dark themed throughout, with a fully custom title bar (no native
-OS window frame) to match.
+and the settings screen (Anki fields, all four hotkeys) -- no more
+hand-editing config.json for day-to-day changes. Dark themed throughout,
+with a fully custom title bar (no native OS window frame) to match.
 
 Minimizing or closing the window hides it to the tray instead of exiting;
 the tray icon (always present -- see tray.py) is how you bring it back or
@@ -19,10 +18,7 @@ message on a queue.Queue that the Tk main loop polls.
 """
 
 import io
-import json
 import logging
-import os
-import pathlib
 import queue
 import sys
 import threading
@@ -30,7 +26,6 @@ import tkinter as tk
 from tkinter import ttk
 
 import anki_client
-import obs_bundle
 from capture_overlay import CaptureOverlay
 
 logger = logging.getLogger("wink")
@@ -47,14 +42,12 @@ BORDER = "#3c3c3c"
 ACCENT = "#009688"      # teal -- matches the "idle" tray/status color
 
 STATUS_TEXT = {
-    "disconnected": "Not connected to OBS",
     "idle": "Idle -- ready to record",
     "recording": "Recording...",
     "processing": "Processing clip...",
 }
 
 STATUS_COLOR = {
-    "disconnected": "#969696",
     "idle": ACCENT,
     "recording": "#d32f2f",
     "processing": "#f5a623",
@@ -91,10 +84,13 @@ def apply_dark_theme(root):
     style.map("TCheckbutton", background=[("active", BG)])
     # Radiobutton needed its own entry -- without one it falls back to
     # 'clam's stock light-gray/white indicator and focus ring, which reads
-    # as a jarring white highlight box against the rest of the dark theme
-    # (seen on the OBS connection mode toggle). focuscolor=BG is the same
-    # trick already used on TButton above to hide clam's dotted focus
-    # rectangle by making it match the background instead of standing out.
+    # as a jarring white highlight box against the rest of the dark theme.
+    # Kept even though nothing currently uses ttk.Radiobutton (Settings'
+    # old own-install/Bundle OBS toggle, since removed, was the only user)
+    # -- harmless to leave configured in case a future Settings option
+    # needs one again. focuscolor=BG is the same trick already used on
+    # TButton above to hide clam's dotted focus rectangle by making it
+    # match the background instead of standing out.
     style.configure("TRadiobutton", background=BG, foreground=FG, focuscolor=BG)
     style.map(
         "TRadiobutton",
@@ -290,60 +286,6 @@ def _force_foreground(win):
         logger.warning("Could not force foreground focus: %s", e)
 
 
-def _detect_obs_settings():
-    """Reads OBS's own WebSocket server config (port + password) straight
-    from its plugin config file, if it exists. Returns (port, password,
-    checked_path, error) -- port/password may be None even on success (a
-    key simply wasn't in the file yet), checked_path is always the path we
-    looked at (useful for the "not found" message), and error holds a
-    short description if something went wrong reading/parsing the file.
-
-    This is the standard obs-websocket v5 (bundled with OBS 28+) location,
-    verified directly against obs-websocket's own source (src/Config.cpp:
-    module config path + PARAM_PORT="server_port"/PARAM_PASSWORD=
-    "server_password" keys). The one case this can't handle: **portable**
-    OBS installs, which keep all of their config (including plugin_config)
-    next to the OBS install folder instead of under %APPDATA% -- there's
-    no reliable way to locate that from here without knowing where OBS was
-    extracted, so portable-mode users need to type the port/password in
-    manually (see OBS's own Tools > WebSocket Server Settings dialog)."""
-    appdata = os.environ.get("APPDATA")
-    if not appdata:
-        return None, None, None, "%APPDATA% is not set in this process's environment"
-    path = pathlib.Path(appdata) / "obs-studio" / "plugin_config" / "obs-websocket" / "config.json"
-    if not path.exists():
-        logger.info("Detect from OBS: no file at %s", path)
-        return None, None, str(path), None
-    try:
-        data = json.loads(path.read_text())
-        logger.info("Detect from OBS: read %s (keys: %s)", path, sorted(data.keys()))
-        return data.get("server_port"), data.get("server_password"), str(path), None
-    except Exception as e:
-        logger.warning("Could not read OBS's WebSocket config at %s: %s", path, e)
-        return None, None, str(path), str(e)
-
-
-def _detect_existing_obs_installation():
-    """Lighter-weight than _detect_obs_settings(): just "does OBS appear
-    to be installed on this machine at all" (its top-level config folder
-    exists), regardless of whether WebSocket has ever specifically been
-    configured. _detect_obs_settings() answers a narrower question (has
-    WebSocket been set up) that isn't quite the same thing -- someone
-    could have OBS installed and have simply never opened its WebSocket
-    settings dialog, which would make _detect_obs_settings() report
-    "not found" even though a real install is sitting right there.
-
-    Used purely as an informational hint next to the own-install/Bundle
-    toggle in Settings -- not wired into an automatic default choice
-    (that's the still-deferred first-run wizard); this just lets someone
-    who already has OBS installed see that Wink noticed, rather than
-    silently guessing on their behalf."""
-    appdata = os.environ.get("APPDATA")
-    if not appdata:
-        return False
-    return (pathlib.Path(appdata) / "obs-studio").exists()
-
-
 class WinkWindow:
     def __init__(self, version, cfg):
         self.version = version
@@ -352,7 +294,7 @@ class WinkWindow:
         self._queue = queue.Queue()
         self._poster_photo = None  # keep a reference -- Tk drops PhotoImages with no live ref
         self.last_note_id = None  # set by set_last_card() -- backs the "open in Anki" shortcut
-        self._last_state = "disconnected"  # what to restore the status line to once an error message clears
+        self._last_state = "idle"  # what to restore the status line to once an error message clears
 
         self.root = tk.Tk()
         self.root.overrideredirect(True)
@@ -531,9 +473,9 @@ class WinkWindow:
         failures -- most commonly a misconfigured anki_audio_field/
         anki_poster_field that doesn't match the note type's actual field
         names -- used to only ever show up in wink.log: the recording/
-        screenshot itself would appear to work (OBS did its part), but
-        nothing landed on the card, with no indication in the window that
-        anything had gone wrong at all."""
+        screenshot itself would appear to work (Wink captured its part
+        fine), but nothing landed on the card, with no indication in the
+        window that anything had gone wrong at all."""
         short = (message or "").strip()
         if len(short) > 90:
             short = short[:87] + "..."
@@ -600,7 +542,7 @@ class WinkWindow:
         never do this on the Tk thread -- and pushes the result once
         done. If note_id is given, fetches that SPECIFIC note (passed by
         wink.py's on_card_sent wiring right after a capture, since
-        obs_client.py already knows exactly which note it just wrote to)
+        ffmpeg_capture.py already knows exactly which note it just wrote to)
         rather than independently re-resolving "most recently modified" --
         see anki_client.get_last_card_summary's docstring for the race
         this closes. The manual refresh icon (see _build_last_card_panel)
@@ -838,10 +780,9 @@ class TesterDot:
 
 
 class SettingsDialog(tk.Toplevel):
-    """OBS connection (with a "Detect from OBS" shortcut), all three
-    hotkeys, and Anki fields -- everything that used to require
-    hand-editing config.json. Saving writes config.json and calls back
-    into wink.py to reconnect OBS and re-register all three hotkeys with
+    """All four hotkeys and Anki fields -- everything that used to
+    require hand-editing config.json. Saving writes config.json and
+    calls back into wink.py to re-register all four hotkeys with
     whatever changed."""
 
     def __init__(self, parent, cfg, on_save):
@@ -980,75 +921,6 @@ class SettingsDialog(tk.Toplevel):
     def _build_form(self):
         cfg = self.cfg
 
-        self._section("OBS connection")
-
-        self.obs_mode_var = tk.StringVar(value=cfg.get("obs_connection_mode", "own"))
-        mode_row = ttk.Frame(self.body)
-        mode_row.pack(fill="x", padx=16, pady=(0, 4))
-        ttk.Radiobutton(
-            mode_row, text="Use my own OBS installation", variable=self.obs_mode_var,
-            value="own", command=self._on_obs_mode_changed,
-        ).pack(anchor="w")
-        ttk.Radiobutton(
-            mode_row, text="Let Wink manage OBS for me (Bundle)", variable=self.obs_mode_var,
-            value="bundle", command=self._on_obs_mode_changed,
-        ).pack(anchor="w")
-
-        if _detect_existing_obs_installation():
-            ttk.Label(
-                self.body, text="OBS installation detected on this machine.", style="Muted.TLabel"
-            ).pack(anchor="w", padx=16, pady=(0, 4))
-
-        # "Own install" fields (host/port/password/Detect) and the
-        # "Bundle" status/setup controls live in their own frames so the
-        # whole group can be shown/hidden together based on obs_mode_var
-        # without rebuilding either one. Both get created here (only one
-        # ever packed at a time -- see _update_obs_mode_visibility) so
-        # their widgets exist upfront and just need to be shown/hidden.
-        self._obs_own_frame = ttk.Frame(self.body)
-        self.obs_host_var = self._field("Host", cfg["obs_host"], parent=self._obs_own_frame)
-        self.obs_port_var = self._field("Port", cfg["obs_port"], parent=self._obs_own_frame)
-
-        pw_row = ttk.Frame(self._obs_own_frame)
-        pw_row.pack(fill="x", padx=16, pady=3)
-        ttk.Label(pw_row, text="Password", width=16).pack(side="left")
-        self.obs_password_var = tk.StringVar(value=cfg["obs_password"])
-        self._pw_entry = ttk.Entry(pw_row, textvariable=self.obs_password_var, show="*", width=26)
-        self._pw_entry.pack(side="left", fill="x", expand=True)
-        self._show_pw_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            self._obs_own_frame, text="Show password", variable=self._show_pw_var, command=self._toggle_password
-        ).pack(anchor="w", padx=16)
-
-        detect_row = ttk.Frame(self._obs_own_frame)
-        detect_row.pack(fill="x", padx=16, pady=(6, 0))
-        ttk.Button(detect_row, text="Detect from OBS", command=self._detect_from_obs).pack(side="left")
-        self._detect_status_var = tk.StringVar(value="")
-        ttk.Label(detect_row, textvariable=self._detect_status_var, style="Muted.TLabel", wraplength=260).pack(
-            side="left", padx=(8, 0)
-        )
-
-        self._obs_bundle_frame = ttk.Frame(self.body)
-        self._bundle_status_var = tk.StringVar(value="")
-        ttk.Label(
-            self._obs_bundle_frame, textvariable=self._bundle_status_var, style="Muted.TLabel", wraplength=380
-        ).pack(anchor="w", padx=16, pady=(0, 6))
-        self._bundle_setup_btn = ttk.Button(
-            self._obs_bundle_frame, text="Set up now", command=self._start_bundle_download
-        )
-        self._bundle_setup_btn.pack(anchor="w", padx=16)
-
-        # Fixed marker at the end of the OBS section -- toggling which
-        # of the two frames above is shown later (via the radio buttons)
-        # needs a stable `before=` reference, since pack() otherwise
-        # re-adds a re-shown frame at the *end* of the whole dialog's
-        # packing order instead of back where it belongs.
-        self._obs_section_end = ttk.Frame(self.body, height=0)
-        self._obs_section_end.pack(fill="x")
-
-        self._update_obs_mode_visibility()
-        self._poll_bundle_status()
-
         self._section("Hotkeys (hold Video/Audio/Everything, press Screenshot)")
         self.video_shortcut = self._shortcut_row("Video", cfg["hotkey_video"])
         self.audio_shortcut = self._shortcut_row("Audio", cfg["hotkey_audio"])
@@ -1056,8 +928,8 @@ class SettingsDialog(tk.Toplevel):
         # "Everything": hold to record video, derive+attach audio from that
         # same recording, and use the 17th frame after the button is
         # pressed as the poster/picture -- one hotkey combining what the
-        # other three do separately. See obs_client.Recorder's "everything"
-        # branch for the actual capture logic.
+        # other three do separately. See ffmpeg_capture.Recorder's
+        # "everything" branch for the actual capture logic.
         self.everything_shortcut = self._shortcut_row("Everything", cfg["hotkey_everything"])
 
         self._section("Anki")
@@ -1096,98 +968,9 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(btn_row, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(btn_row, text="Save", command=self._save).pack(side="right", padx=(0, 8))
 
-    def _toggle_password(self):
-        self._pw_entry.config(show="" if self._show_pw_var.get() else "*")
-
-    def _update_obs_mode_visibility(self):
-        """Shows whichever of _obs_own_frame/_obs_bundle_frame matches
-        the current radio selection, hides the other. Always packs with
-        before=self._obs_section_end so the visible frame lands back in
-        its correct position in the dialog regardless of how many times
-        this has toggled back and forth -- pack() has no memory of where
-        a forgotten widget used to be, it just appends to the end unless
-        told otherwise."""
-        if self.obs_mode_var.get() == "bundle":
-            self._obs_own_frame.pack_forget()
-            self._obs_bundle_frame.pack(fill="x", before=self._obs_section_end)
-        else:
-            self._obs_bundle_frame.pack_forget()
-            self._obs_own_frame.pack(fill="x", before=self._obs_section_end)
-
-    def _on_obs_mode_changed(self):
-        self._update_obs_mode_visibility()
-        self._refresh_bundle_status_label()
-
-    def _refresh_bundle_status_label(self):
-        """Updates the Bundle-mode status label/button from the shared
-        obs_bundle.download_status -- called on a poll loop
-        (_poll_bundle_status) rather than only on user action, since a
-        download running in the background needs to update this label
-        on its own timeline, not just in response to a click."""
-        status = obs_bundle.download_status
-        if status.state == "downloading":
-            pct = f"{status.progress * 100:.0f}%" if status.progress is not None else "..."
-            self._bundle_status_var.set(f"Downloading OBS... {pct}")
-            self._bundle_setup_btn.config(state="disabled", text="Downloading...")
-        elif status.state == "unpacking":
-            self._bundle_status_var.set("Unpacking OBS...")
-            self._bundle_setup_btn.config(state="disabled", text="Setting up...")
-        elif status.state == "error":
-            self._bundle_status_var.set(f"Setup failed: {status.error}")
-            self._bundle_setup_btn.config(state="normal", text="Try again")
-        elif obs_bundle.find_bundled_obs_exe() is not None:
-            self._bundle_status_var.set("Bundled OBS is set up and ready.")
-            self._bundle_setup_btn.config(state="normal", text="Re-download")
-        else:
-            self._bundle_status_var.set(
-                "Wink will download and manage a private copy of OBS (about 300-500MB) so you "
-                "don't have to install or configure anything yourself."
-            )
-            self._bundle_setup_btn.config(state="normal", text="Set up now")
-
-    def _poll_bundle_status(self):
-        """Keeps the Bundle status label live while a download runs in
-        the background. Checks winfo_exists() and simply stops
-        rescheduling if the dialog has been closed -- self.after() on a
-        destroyed Toplevel raises, and there's nothing to update anyway;
-        the download itself (see obs_bundle.start_download_in_background)
-        keeps running regardless and updates the shared download_status,
-        so reopening Settings later still shows accurate progress."""
-        if not self.winfo_exists():
-            return
-        self._refresh_bundle_status_label()
-        self.after(300, self._poll_bundle_status)
-
-    def _start_bundle_download(self):
-        obs_bundle.start_download_in_background()
-        self._refresh_bundle_status_label()
-
-    def _detect_from_obs(self):
-        port, password, checked_path, error = _detect_obs_settings()
-        if error:
-            self._detect_status_var.set(f"Couldn't read OBS's config: {error}")
-            return
-        if port is None and password is None:
-            self._detect_status_var.set(
-                f"Not found at {checked_path}. If OBS has never had WebSocket Server Settings "
-                "opened, open it once in OBS and try again. If you're running a portable copy "
-                "of OBS, its config lives next to the OBS folder instead -- type the port/password "
-                "in above (shown in OBS's own Tools > WebSocket Server Settings dialog)."
-            )
-            return
-        if port is not None:
-            self.obs_port_var.set(str(port))
-        if password is not None:
-            self.obs_password_var.set(password)
-        self._detect_status_var.set("Detected from OBS's own config.")
-
     def _save(self):
         new_cfg = dict(self.cfg)
         try:
-            new_cfg["obs_connection_mode"] = self.obs_mode_var.get()
-            new_cfg["obs_host"] = self.obs_host_var.get().strip() or "localhost"
-            new_cfg["obs_port"] = int(self.obs_port_var.get())
-            new_cfg["obs_password"] = self.obs_password_var.get()
             new_cfg["max_record_seconds"] = int(self.max_seconds_var.get())
             new_cfg["anki_field"] = self.anki_field_var.get().strip() or "Video"
             new_cfg["anki_poster_field"] = self.anki_poster_var.get().strip()
