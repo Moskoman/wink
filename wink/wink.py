@@ -61,12 +61,14 @@ import obs_bundle
 from ffmpeg_capture import FfmpegAvCapture
 from logging_setup import configure_logging, LOG_PATH
 from obs_client import Recorder
+from single_instance import SingleInstanceGuard
 from tray import TrayIcon
 from window import WinkWindow
 
-# Bump the last number (x.yyy) any time this script changes, so the version
-# shown in the window/tray always tells you exactly what's running.
-__version__ = "0.217"
+# Auto-bumped by scripts/bump_version.py on every commit (see that
+# script's docstring) -- not meant to be hand-edited day to day, though
+# a deliberate manual jump is harmless if ever needed.
+__version__ = "0.218"
 
 _hotkey_lock = threading.Lock()
 
@@ -253,6 +255,15 @@ def main():
     logger = configure_logging()
     logger.info("Wink v%s starting.", __version__)
 
+    # Checked before anything else touches config.json, OBS, or global
+    # hotkeys -- see single_instance.py's docstring for why running two
+    # instances at once is genuinely dangerous, not just untidy.
+    guard = SingleInstanceGuard()
+    if guard.already_running:
+        logger.warning("Another Wink instance is already running -- focusing it and exiting.")
+        guard.notify_existing_instance()
+        return
+
     cfg = config.load_config()
     if cfg.get("_first_run"):
         logger.warning(
@@ -314,6 +325,10 @@ def main():
     register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=ffmpeg_test_capture)
     window.refresh_last_card(cfg)
 
+    # Now that window exists, start listening for a second launch asking
+    # this instance to come to front (see single_instance.py's docstring).
+    guard.start_listener(window.request_show)
+
     tray_thread = threading.Thread(target=tray_icon.run, daemon=True)
     tray_thread.start()
 
@@ -322,6 +337,7 @@ def main():
     logger.info("Shutting down.")
     tray_icon.stop()
     bundled_obs.stop()  # no-op if bundle mode was never started
+    guard.release()
 
 
 if __name__ == "__main__":

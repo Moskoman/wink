@@ -2,7 +2,10 @@
 # Runs Wink's pytest suite before allowing a commit -- see tests/conftest.py
 # for what the suite covers and its testing philosophy (unit tests of
 # Wink's own logic, stubbing OBS/keyboard, skipping window.py/wink.py
-# tests wherever tkinter isn't available).
+# tests wherever tkinter isn't available). Once tests pass, also
+# auto-bumps wink/wink.py's __version__ (see scripts/bump_version.py) so
+# it lands in the same commit -- minor version on every branch, major
+# version (reset minor to 0) on main.
 #
 # Installed via install_hooks.py, same as post-commit -- .git/hooks isn't
 # tracked by git, so cloning this repo elsewhere won't pick this up
@@ -14,7 +17,8 @@
 # having the suite. If you need to commit anyway (e.g. a genuine
 # work-in-progress commit on a feature branch), use `git commit
 # --no-verify`, which skips pre-commit entirely -- that's a deliberate,
-# visible opt-out rather than this hook silently doing nothing.
+# visible opt-out rather than this hook silently doing nothing (note this
+# also skips the version bump, not just the tests).
 #
 # Runs on every branch, not just main/develop (unlike post-commit's exe
 # build) -- these are fast unit tests, not a multi-minute PyInstaller
@@ -54,4 +58,7 @@ if [ $STATUS -ne 0 ]; then
 fi
 
 echo "[wink] pre-commit: tests passed."
+
+"$PYTHON" "$ROOT/scripts/bump_version.py"
+
 exit 0

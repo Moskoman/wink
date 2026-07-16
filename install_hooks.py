@@ -4,10 +4,15 @@ install_hooks.py
 
 One-time setup: copies scripts/post-commit and scripts/pre-commit into
 .git/hooks/ so (a) Wink.exe rebuilds automatically after every local
-commit on main/develop, and (b) the pytest suite runs -- and blocks the
-commit on failure -- before every commit on any branch. Safe to re-run
-any time -- it just overwrites the installed hooks with the current
-versions of scripts/post-commit and scripts/pre-commit.
+commit on main/develop, (b) the pytest suite runs -- and blocks the
+commit on failure -- before every commit on any branch, and (c)
+wink/wink.py's __version__ auto-bumps once tests pass (minor version on
+any branch, major version + minor reset to 0 on main -- see
+scripts/bump_version.py). Safe to re-run any time -- it just overwrites
+the installed hooks with the current versions of scripts/post-commit
+and scripts/pre-commit (scripts/bump_version.py itself isn't installed
+anywhere -- pre-commit calls it by path, so editing it takes effect
+immediately without re-running this script).
 
     python install_hooks.py
 
@@ -71,10 +76,11 @@ def main():
         _install_hook(name)
 
     print("")
-    print("pre-commit will now run tests/ (and block the commit on failure) before every")
-    print("commit on any branch. post-commit will rebuild Wink.exe after every commit on")
-    print("main/develop. Delete .git/hooks/pre-commit or .git/hooks/post-commit any time to")
-    print("turn either back off, or use `git commit --no-verify` to skip both for one commit.")
+    print("pre-commit will now run tests/ (and block the commit on failure), then auto-bump")
+    print("wink/wink.py's version, before every commit on any branch. post-commit will rebuild")
+    print("Wink.exe after every commit on main/develop. Delete .git/hooks/pre-commit or")
+    print(".git/hooks/post-commit any time to turn either back off, or use `git commit")
+    print("--no-verify` to skip both (tests AND the version bump) for one commit.")
     print("")
     print("Note: some git GUIs (VS Code, GitHub Desktop, SourceTree, etc.) don't show hook")
     print("output anywhere visible. If you commit through one of those, check dist/Wink.exe's")
