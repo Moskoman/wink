@@ -1,0 +1,57 @@
+#!/bin/sh
+# Runs Wink's pytest suite before allowing a commit -- see tests/conftest.py
+# for what the suite covers and its testing philosophy (unit tests of
+# Wink's own logic, stubbing OBS/keyboard, skipping window.py/wink.py
+# tests wherever tkinter isn't available).
+#
+# Installed via install_hooks.py, same as post-commit -- .git/hooks isn't
+# tracked by git, so cloning this repo elsewhere won't pick this up
+# automatically (see install_hooks.py's docstring).
+#
+# Unlike post-commit, this one DOES block the commit on failure -- a
+# failing test means something Wink already knows how to check for is
+# broken, and letting that slide silently defeats the entire point of
+# having the suite. If you need to commit anyway (e.g. a genuine
+# work-in-progress commit on a feature branch), use `git commit
+# --no-verify`, which skips pre-commit entirely -- that's a deliberate,
+# visible opt-out rather than this hook silently doing nothing.
+#
+# Runs on every branch, not just main/develop (unlike post-commit's exe
+# build) -- these are fast unit tests, not a multi-minute PyInstaller
+# build, and catching a regression early on a feature branch is exactly
+# the point.
+
+ROOT="$(git rev-parse --show-toplevel)"
+
+PYTHON=""
+for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        PYTHON="$candidate"
+        break
+    fi
+done
+
+if [ -z "$PYTHON" ]; then
+    echo "[wink] pre-commit: no python found on PATH -- can't run the test suite."
+    echo "[wink] pre-commit: install Python, or commit with --no-verify to skip this check."
+    exit 1
+fi
+
+if ! "$PYTHON" -c "import pytest" >/dev/null 2>&1; then
+    echo "[wink] pre-commit: pytest isn't installed -- can't run the test suite."
+    echo "[wink] pre-commit: run 'pip install -r wink/requirements-dev.txt', or commit with --no-verify to skip this check."
+    exit 1
+fi
+
+echo "[wink] pre-commit: running tests/ ..."
+( cd "$ROOT" && "$PYTHON" -m pytest tests/ )
+STATUS=$?
+
+if [ $STATUS -ne 0 ]; then
+    echo "[wink] pre-commit: tests failed (exit $STATUS) -- commit blocked."
+    echo "[wink] pre-commit: fix the failure, or commit with --no-verify to skip this check."
+    exit 1
+fi
+
+echo "[wink] pre-commit: tests passed."
+exit 0

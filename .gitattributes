@@ -6,5 +6,6 @@
 # the hook, as a second line of defense, but forcing this here keeps the
 # working-tree copy correct too.
 scripts/post-commit text eol=lf
+scripts/pre-commit text eol=lf
 *.sh text eol=lf
 wink/vendor/ffmpeg/*.exe filter=lfs diff=lfs merge=lfs -text
