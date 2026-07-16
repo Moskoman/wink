@@ -2,11 +2,12 @@
 """
 fetch_ffmpeg.py
 
-One-time dev setup: downloads a specific, pinned ffmpeg build and vendors
-ffmpeg.exe/ffprobe.exe into wink/vendor/ffmpeg/ (gitignored -- every
-developer/machine runs this once; nothing here gets committed).
+OPTIONAL upgrade helper, not a required setup step. wink/vendor/ffmpeg/
+ffmpeg.exe and ffprobe.exe are committed directly into the repo -- clone
+and go, nothing to fetch. This script exists only for deliberately
+replacing that committed binary with a different pinned version later.
 
-Why this exists, not just "install ffmpeg and put it on PATH": Wink used
+Why the binary is committed rather than downloaded on demand: Wink used
 to rely entirely on whatever ffmpeg happened to be on the developer's
 system PATH (see media.get_ffmpeg_exe()'s old fallback, and build.py's
 find_ffmpeg_pair(), which bundled whatever it found there into the
@@ -18,29 +19,36 @@ to be a stale, years-old ffmpeg 4.2.3 sitting on PATH that silently
 lacked the ddagrab filter entirely (it was only added in ffmpeg 6.0,
 which requires Windows 8's Desktop Duplication API) -- nothing about
 that failure said "your ffmpeg is too old" until the raw ffmpeg stderr
-was captured and read by hand. A system-wide PATH ffmpeg can be
-anything: whatever some other program installed years ago, whatever
-happened to be around at the time, etc. -- not something Wink's own
-code has any control over or visibility into.
+was captured and read by hand.
 
-Vendoring a specific pinned version fixes this for good: dev mode
-(media.get_ffmpeg_exe()) and the frozen .exe build (build.py's
-find_ffmpeg_pair(), updated to check this same vendor directory first)
-both use the EXACT ffmpeg version below, regardless of what's globally
-installed on whatever machine is running them. Pinned to one specific
-version rather than "always grab whatever's newest" so a future ffmpeg
-release that changes some flag/behavior Wink depends on can't silently
-break an already-tested pipeline out from under it -- bumping
-FFMPEG_VERSION below is a deliberate, single-line, reviewable change,
-not something that happens automatically on a random re-run.
+A first fix attempt had this script download a pinned gyan.dev package
+URL on demand instead -- rejected once that exact URL 404'd (gyan.dev
+prunes old package archives, so a hardcoded version there isn't
+actually stable), and again once the natural fallback (a dated BtbN
+"autobuild" GitHub release) was rejected too, on the reasonable grounds
+that an automated CI build with no formal release process is exactly
+the kind of unvetted dependency this whole exercise was trying to get
+away from. Committing the actual binary sidesteps both problems: no
+download step that can silently break, no build we didn't choose
+by hand, full control over exactly what ships. The tradeoff, accepted
+deliberately: ~400MB added to the repo, and future ffmpeg upgrades are
+a manual "replace the file, review the diff, commit" act rather than
+an automatic one -- which is the point, not a downside, per the
+FFMPEG_VERSION pinning philosophy below.
 
-Usage (from the wink/ folder):
+Usage (only if you want to swap the vendored version for a different
+one -- from the wink/ folder):
     pip install -r requirements-dev.txt   # brings in py7zr
     python fetch_ffmpeg.py
+    # then inspect + git add the replaced wink/vendor/ffmpeg/ files
+    # yourself -- this script never touches git.
 
-Re-run any time (e.g. after bumping FFMPEG_VERSION) to replace the
-vendored copy -- it always deletes and re-fetches rather than trying to
-patch an existing one in place.
+Whatever FFMPEG_URL points to below is NOT guaranteed to still be live
+(see the gyan.dev pruning issue above) -- verify it resolves before
+relying on this script; if it 404s, get a working download link by
+hand (gyan.dev's current numbered release build, not an autobuild) and
+either update FFMPEG_URL/FFMPEG_VERSION below or skip this script
+entirely and copy the files into wink/vendor/ffmpeg/ yourself.
 """
 
 import pathlib

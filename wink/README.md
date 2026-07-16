@@ -100,26 +100,22 @@ You can run Wink either way:
 - **OBS Studio** (28.0+ has the WebSocket server built in — no plugin needed).
 - **Python 3.9+**, with **Tkinter** available (bundled with the standard
   python.org Windows installer by default — no extra step needed there).
-- **ffmpeg** (including `ffprobe`, which ships with it), needed when
-  running from source. Two ways to get it:
-  - **Recommended:** `python fetch_ffmpeg.py` (needs `py7zr`, in
-    `requirements-dev.txt`) — downloads a specific, pinned ffmpeg
-    version into `wink/vendor/ffmpeg/`, which `media.get_ffmpeg_exe()`
-    then prefers over anything on PATH. Run this once per checkout.
-    Also required for the experimental ffmpeg-test hotkey
-    (`ffmpeg_capture.py`), which needs ffmpeg 6.0+ for the `ddagrab`
-    filter — a plain system-PATH ffmpeg install is very often older
-    than that and will silently fail that one hotkey with no useful
-    error (see `fetch_ffmpeg.py`'s docstring for the real incident that
-    motivated this).
-  - Or: any ffmpeg on your system `PATH` with `libvpx-vp9`, `libopus`,
-    and `libmp3lame` encoder support (all included in essentially every
-    standard build). Fine for the OBS-based hotkeys; not new enough for
-    the ffmpeg-test hotkey unless it's 6.0+.
+- **ffmpeg** — already included: `wink/vendor/ffmpeg/ffmpeg.exe` and
+  `ffprobe.exe` ship directly in the repo, and `media.get_ffmpeg_exe()`
+  prefers them over anything on system `PATH`. Nothing to install or
+  download for this — clone and go. This is deliberately committed
+  rather than fetched on demand (see `fetch_ffmpeg.py`'s docstring for
+  why: a downloaded pin can silently 404 or come from an unvetted
+  automated build, both of which happened while chasing this down).
+  It's also why the experimental ffmpeg-test hotkey
+  (`ffmpeg_capture.py`, needs ffmpeg 6.0+ for the `ddagrab` filter)
+  works out of the box — a plain system-PATH ffmpeg install is very
+  often older than that and would otherwise fail that one hotkey with
+  no useful error.
 
-  Not needed separately if you're running the packaged `Wink.exe` —
-  ffmpeg is bundled inside it (`build.py` uses the vendored copy above
-  if present, else falls back to PATH the same way).
+  To intentionally swap in a different ffmpeg version later, see
+  `fetch_ffmpeg.py` (optional helper, not run automatically) or just
+  replace the two files in `wink/vendor/ffmpeg/` by hand and commit.
 - **Anki** running with the **AnkiConnect** add-on (code `2055492159`).
 - **Pillow** and **pystray** (installed automatically via `requirements.txt`)
   — thumbnail/play-icon rendering and the system tray icon, respectively.
@@ -141,4 +137,8 @@ You can run Wink either way:
 - `tray.py` — the system tray icon and its menu (pystray).
 - `logging_setup.py` — rotating log file (`wink.log`), console mirroring
   when run from an interactive terminal.
-- `build.py` �
+- `build.py` — builds a standalone `Wink.exe` via PyInstaller (see
+  INSTALLATION.md).
+- `requirements.txt` / `requirements-dev.txt` — Python dependencies (the
+  latter adds PyInstaller, only needed for building the .exe).
+- `config.json`
