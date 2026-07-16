@@ -235,6 +235,76 @@ def start_download_in_background():
     threading.Thread(target=_run, daemon=True).start()
 
 
+def _portable_root_dir(exe):
+    """Given the discovered obs64.exe path, returns the portable-mode
+    "root" directory its config folder lives next to. OBS's portable
+    mode (triggered by --portable, same as its own file-based
+    "portable_mode.txt" trigger) stores config at
+    "<root>/config/obs-studio/..." where root is the folder containing
+    "bin" -- i.e. two levels up from bin/64bit (verified against OBS's
+    own portable-mode documentation: obsproject.com/kb/portable-mode).
+    Since find_bundled_obs_exe() normally finds obs64.exe at
+    bin/64bit/obs64.exe (optionally nested one level deeper inside a
+    wrapper folder from the zip), root is exe.parent.parent.parent.
+    Falls back to the exe's own directory for the rare flat zip layout
+    find_bundled_obs_exe() also tolerates, where there's no bin/64bit
+    nesting to walk up from -- better to guess adjacent to the exe than
+    to raise here."""
+    parts_lower = [p.lower() for p in exe.parts]
+    if len(parts_lower) >= 3 and parts_lower[-2] == "64bit" and parts_lower[-3] == "bin":
+        return exe.parent.parent.parent
+    return exe.parent
+
+
+def _ensure_websocket_server_enabled(exe):
+    """Pre-seeds/patches obs-websocket's own plugin config so its
+    WebSocket server actually starts, before OBS is ever launched.
+
+    This is the fix for a real bug hit in manual testing: a bundled OBS
+    launched fine, but Wink's readiness poll always timed out -- nothing
+    was ever listening on the WebSocket port at all. Root cause,
+    confirmed against obs-websocket's own source: ServerEnabled defaults
+    to **false** on a completely fresh profile (src/Config.h), and
+    neither --websocket_port nor --websocket_password override that --
+    they only override the port/password values themselves once the
+    server is already enabled (src/Config.cpp's Load(), the
+    CMDLINE_WEBSOCKET_* handling). A brand new bundled OBS profile
+    launched with just those two flags therefore never opens the port,
+    no matter how long start()'s readiness poll waits. The only way to
+    actually turn the server on is this "server_enabled" key in
+    obs-websocket's own plugin config.json -- the exact file/key
+    window.py's _detect_obs_settings() already reads from for a user's
+    own non-portable OBS install, just rooted under this portable
+    profile's own "config" folder instead of %APPDATA%.
+
+    Called on every start(), not just the first -- cheap, and means a
+    user manually flipping this back off in OBS's own WebSocket Server
+    Settings dialog doesn't leave Bundle mode broken on the next Wink
+    launch. Merges into (rather than replacing) whatever's already in
+    the file, so it doesn't clobber a real server_password an earlier
+    run may have persisted -- though --websocket_password below always
+    overrides that in memory anyway."""
+    config_path = (
+        _portable_root_dir(exe) / "config" / "obs-studio" / "plugin_config" / "obs-websocket" / "config.json"
+    )
+    try:
+        existing = json.loads(config_path.read_text()) if config_path.exists() else {}
+        if not isinstance(existing, dict):
+            existing = {}
+    except Exception:
+        existing = {}
+    existing["server_enabled"] = True
+    try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps(existing))
+        logger.info("Ensured bundled OBS's WebSocket server is enabled (%s).", config_path)
+    except Exception as e:
+        logger.warning(
+            "Could not pre-enable bundled OBS's WebSocket server at %s -- it may fail to become ready: %s",
+            config_path, e,
+        )
+
+
 def _generate_password():
     return secrets.token_urlsafe(16)
 
@@ -367,6 +437,7 @@ class BundledObs:
             return None
 
         self._cleanup_stale_instance()
+        _ensure_websocket_server_enabled(exe)
 
         port = _find_free_port()
         password = _generate_password()

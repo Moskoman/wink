@@ -4,7 +4,7 @@ wink.py
 
 Wink -- push-to-talk video/audio/screenshot capture via OBS -> Anki.
 
-Three independent global hotkeys:
+Four independent global hotkeys:
   - Video:      hold to record, release to send. Attaches video + poster
                 (+ audio, if an audio field is configured) to the most
                 recently modified note.
@@ -15,11 +15,15 @@ Three independent global hotkeys:
                 OBS's current program scene (no recording involved) and
                 sets it as the new poster on the most recently modified
                 note, replacing whatever was there.
+  - Everything: hold to record, release to send -- same as Video, except
+                the poster/picture comes from the 17th frame after the
+                button was pressed rather than Video's 10th-frame
+                default. One hotkey for "just capture all of it."
 
-Video and audio share one OBS recording (OBS only has one recording
-output), so they can't run concurrently -- see obs_client.Recorder's
-active_mode tracking. Screenshot doesn't touch recording state at all, so
-it works even mid-capture.
+Video, audio, and everything share one OBS recording (OBS only has one
+recording output), so they can't run concurrently -- see
+obs_client.Recorder's active_mode tracking. Screenshot doesn't touch
+recording state at all, so it works even mid-capture.
 
 Why OBS at all: some sites (DRM-protected streams like Crunchyroll) block
 in-browser frame capture at the GPU level. OBS's window/screen capture can
@@ -178,6 +182,7 @@ def main():
 
             bind_recording_hotkey("video", cfg["hotkey_video"])
             bind_recording_hotkey("audio", cfg["hotkey_audio"])
+            bind_recording_hotkey("everything", cfg["hotkey_everything"])
 
             # Screenshot is instant, not hold-to-record -- debounced against
             # OS key-repeat so holding the key down doesn't fire it

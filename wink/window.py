@@ -89,6 +89,19 @@ def apply_dark_theme(root):
     style.configure("TEntry", fieldbackground=BG_INPUT, foreground=FG, bordercolor=BORDER, insertcolor=FG)
     style.configure("TCheckbutton", background=BG, foreground=FG)
     style.map("TCheckbutton", background=[("active", BG)])
+    # Radiobutton needed its own entry -- without one it falls back to
+    # 'clam's stock light-gray/white indicator and focus ring, which reads
+    # as a jarring white highlight box against the rest of the dark theme
+    # (seen on the OBS connection mode toggle). focuscolor=BG is the same
+    # trick already used on TButton above to hide clam's dotted focus
+    # rectangle by making it match the background instead of standing out.
+    style.configure("TRadiobutton", background=BG, foreground=FG, focuscolor=BG)
+    style.map(
+        "TRadiobutton",
+        background=[("active", BG)],
+        foreground=[("active", FG)],
+        indicatorcolor=[("selected", ACCENT), ("!selected", BG_INPUT)],
+    )
     style.configure("TSeparator", background=BORDER)
     style.configure("TLabelframe", background=BG, foreground=FG, bordercolor=BORDER)
     style.configure("TLabelframe.Label", background=BG, foreground=FG)
@@ -1018,10 +1031,16 @@ class SettingsDialog(tk.Toplevel):
         self._update_obs_mode_visibility()
         self._poll_bundle_status()
 
-        self._section("Hotkeys (hold Video/Audio to record, press Screenshot)")
+        self._section("Hotkeys (hold Video/Audio/Everything, press Screenshot)")
         self.video_shortcut = self._shortcut_row("Video", cfg["hotkey_video"])
         self.audio_shortcut = self._shortcut_row("Audio", cfg["hotkey_audio"])
         self.shot_shortcut = self._shortcut_row("Screenshot", cfg["hotkey_screenshot"])
+        # "Everything": hold to record video, derive+attach audio from that
+        # same recording, and use the 17th frame after the button is
+        # pressed as the poster/picture -- one hotkey combining what the
+        # other three do separately. See obs_client.Recorder's "everything"
+        # branch for the actual capture logic.
+        self.everything_shortcut = self._shortcut_row("Everything", cfg["hotkey_everything"])
 
         self._section("Anki")
         self.anki_field_var = self._field("Video field", cfg["anki_field"])
@@ -1159,8 +1178,12 @@ class SettingsDialog(tk.Toplevel):
             video_hk = self.video_shortcut.get()
             audio_hk = self.audio_shortcut.get()
             shot_hk = self.shot_shortcut.get()
+            everything_hk = self.everything_shortcut.get()
 
-            combos = [("Video", video_hk), ("Audio", audio_hk), ("Screenshot", shot_hk)]
+            combos = [
+                ("Video", video_hk), ("Audio", audio_hk),
+                ("Screenshot", shot_hk), ("Everything", everything_hk),
+            ]
             for i in range(len(combos)):
                 for j in range(i + 1, len(combos)):
                     name_a, hk_a = combos[i]
@@ -1171,6 +1194,7 @@ class SettingsDialog(tk.Toplevel):
             new_cfg["hotkey_video"] = video_hk
             new_cfg["hotkey_audio"] = audio_hk
             new_cfg["hotkey_screenshot"] = shot_hk
+            new_cfg["hotkey_everything"] = everything_hk
         except ValueError as e:
             self._error_var.set(f"Please check your input: {e}")
             return

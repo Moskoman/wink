@@ -36,6 +36,10 @@ DEFAULT_CONFIG = {
     "hotkey_video": {"ctrl": True, "shift": True, "alt": False, "key": "x"},
     "hotkey_audio": {"ctrl": True, "shift": True, "alt": False, "key": "a"},
     "hotkey_screenshot": {"ctrl": True, "shift": True, "alt": False, "key": "s"},
+    # "Everything": hold to record video, derive+attach audio from that
+    # same recording, and use the 17th frame after the button is pressed
+    # as the poster/picture -- see obs_client.Recorder's "everything" mode.
+    "hotkey_everything": {"ctrl": True, "shift": True, "alt": False, "key": "e"},
     "max_record_seconds": 60,
     "anki_field": "Video",
     "anki_poster_field": "VideoPoster",
@@ -75,6 +79,7 @@ def load_config():
             merged["hotkey_video"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_video"], cfg.get("hotkey_video"))
         merged["hotkey_audio"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_audio"], cfg.get("hotkey_audio"))
         merged["hotkey_screenshot"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_screenshot"], cfg.get("hotkey_screenshot"))
+        merged["hotkey_everything"] = _merge_hotkey(DEFAULT_CONFIG["hotkey_everything"], cfg.get("hotkey_everything"))
         merged.pop("hotkey", None)  # fully migrated -- don't write the old key back out
 
         merged["_first_run"] = first_run

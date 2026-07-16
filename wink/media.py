@@ -246,16 +246,22 @@ def make_poster_copy(image_path, tmp_dir):
     return poster_path
 
 
-def extract_thumbnail(source_path, tmp_dir):
-    """Grab the 10th frame of the clip as a plain JPEG poster image (no
-    play-icon overlay), writing into the given temp directory. Falls back
-    to the first available frame if the clip has fewer than 10 frames.
-    Returns None (rather than raising) if ffmpeg isn't available or
-    extraction fails either way -- a missing poster shouldn't block the
-    rest of the capture from reaching Anki. Callers that want an overlaid
-    "video poster" variant should call make_poster_copy() on the result;
-    this function itself always returns the plain frame, since it also
-    backs anki_picture_field, which must stay a plain image."""
+def extract_thumbnail(source_path, tmp_dir, frame_index=9):
+    """Grab a specific frame of the clip (0-indexed -- frame_index=9 is
+    the 10th frame, the long-standing default for the Video/Audio
+    hotkeys' auto poster) as a plain JPEG poster image (no play-icon
+    overlay), writing into the given temp directory. The Everything
+    hotkey passes frame_index=16 instead (the 17th frame after the
+    button is pressed, since the recording's own frame 0 lines up with
+    that press -- OBS starts encoding essentially immediately once
+    start_record() returns). Falls back to the first available frame if
+    the clip has fewer frames than requested. Returns None (rather than
+    raising) if ffmpeg isn't available or extraction fails either way --
+    a missing poster shouldn't block the rest of the capture from
+    reaching Anki. Callers that want an overlaid "video poster" variant
+    should call make_poster_copy() on the result; this function itself
+    always returns the plain frame, since it also backs
+    anki_picture_field, which must stay a plain image."""
     ffmpeg_exe = get_ffmpeg_exe()
     if ffmpeg_exe == "ffmpeg" and shutil.which("ffmpeg") is None:
         logger.warning("ffmpeg not found on PATH -- skipping thumbnail (video will still be sent).")
@@ -265,7 +271,7 @@ def extract_thumbnail(source_path, tmp_dir):
 
     primary_cmd = [
         ffmpeg_exe, "-y", "-i", source_path,
-        "-vf", "select=eq(n\\,9)", "-vframes", "1", "-q:v", "3",
+        "-vf", f"select=eq(n\\,{frame_index})", "-vframes", "1", "-q:v", "3",
         thumb_path,
     ]
     result = _run_ffmpeg(primary_cmd)

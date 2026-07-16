@@ -3,16 +3,20 @@ obs_client.py
 
 Wraps the OBS WebSocket connection. Two things happen here:
 
-1. Recording (video hotkey + audio hotkey) -- both drive the exact same
-   OBS recording (start_record/stop_record); the only difference is what
-   Recorder.stop() does with the result afterward, tracked via
-   self.active_mode ("video" or "audio"), set by whichever hotkey's
-   start() call actually began the recording. Since OBS only has one
-   recording output, the two hotkeys can't run concurrently -- start()
-   just no-ops (logged) if a recording from the other mode is already in
-   progress, and stop() only acts if the mode releasing it matches the
-   mode that started it, so one hotkey's release can never cut off a
-   recording the other hotkey started.
+1. Recording (video hotkey + audio hotkey + everything hotkey) -- all
+   three drive the exact same OBS recording (start_record/stop_record);
+   the only difference is what Recorder.stop() does with the result
+   afterward, tracked via self.active_mode ("video", "audio", or
+   "everything"), set by whichever hotkey's start() call actually began
+   the recording. "everything" runs the same pipeline as "video" (encode
+   + poster + optional audio) but takes its poster from the 17th frame
+   after the button was pressed instead of "video"'s 10th-frame default
+   -- see stop()'s frame_index. Since OBS only has one recording output,
+   these hotkeys can't run concurrently -- start() just no-ops (logged)
+   if a recording from another mode is already in progress, and stop()
+   only acts if the mode releasing it matches the mode that started it,
+   so one hotkey's release can never cut off a recording another hotkey
+   started.
 
 2. Screenshots (screenshot hotkey) -- capture_screenshot() doesn't touch
    the recording state at all; it's a single instant GetSourceScreenshot
@@ -83,9 +87,19 @@ class Recorder:
         whole capture. One-directional on purpose: an audio-only capture
         (mode == "audio") does NOT mirror onto "video" -- that's a
         deliberate audio-only action, and lighting up the video dot for
-        it would incorrectly suggest video is being captured/attached."""
-        self.on_capture_state(mode, state)
-        if mode == "video":
+        it would incorrectly suggest video is being captured/attached.
+
+        "everything" isn't a slot the overlay knows about at all (see
+        capture_overlay.SLOT_ORDER) -- it's reported to the overlay as
+        "video" (plus the same audio mirroring above), since that's
+        exactly what's visibly happening while it's held: a video
+        recording, with audio riding along. The 17th-frame poster
+        extraction that makes "everything" more than just "video" is
+        pure post-processing with no live indicator of its own, same as
+        the video hotkey's own (10th-frame) poster extraction today."""
+        overlay_mode = "video" if mode == "everything" else mode
+        self.on_capture_state(overlay_mode, state)
+        if overlay_mode == "video":
             self.on_capture_state("audio", state)
 
     def connect(self):
@@ -198,6 +212,15 @@ class Recorder:
                     audio_path = media.extract_audio(output_path, tmp_dir)
                     anki_client.send_capture_to_anki(self.cfg, audio_path=audio_path)
                 else:
+                    # Covers both "video" and "everything" -- same
+                    # pipeline (encode + poster + optional audio), the
+                    # only difference being which frame becomes the
+                    # poster/picture: "everything" is defined as using
+                    # the 17th frame after the button is pressed (index
+                    # 16, 0-indexed) instead of "video"'s longstanding
+                    # 10th-frame (index 9) default. See media.extract_thumbnail.
+                    frame_index = 16 if active_mode == "everything" else 9
+
                     # The WebM encode, thumbnail grab, and audio extraction
                     # are three independent ffmpeg invocations that all just
                     # read output_path and write their own separate file --
@@ -211,7 +234,7 @@ class Recorder:
                     want_audio = bool((self.cfg.get("anki_audio_field") or "").strip())
                     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
                         video_future = executor.submit(media.prepare_for_anki, output_path, tmp_dir)
-                        thumb_future = executor.submit(media.extract_thumbnail, output_path, tmp_dir)
+                        thumb_future = executor.submit(media.extract_thumbnail, output_path, tmp_dir, frame_index)
                         audio_future = (
                             executor.submit(media.extract_audio, output_path, tmp_dir) if want_audio else None
                         )
