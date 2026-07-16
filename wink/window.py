@@ -361,6 +361,7 @@ class WinkWindow:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close_button)
         self.root.bind("<Unmap>", self._on_unmap)
         self._set_taskbar_icon()
+        self._apply_always_on_top()
 
         build_titlebar(self.root, f"Wink v{version}", on_close=self._on_close_button, on_minimize=self._on_minimize_button)
 
@@ -403,6 +404,16 @@ class WinkWindow:
             self.root.iconphoto(True, self._taskbar_icon_photo)
         except Exception as e:
             logger.warning("Could not set the taskbar/Alt-Tab icon: %s", e)
+
+    def _apply_always_on_top(self):
+        """Keeps the main window above other windows when enabled in
+        Settings (default off). Tk's -topmost attribute works the same
+        way on Windows/macOS/X11 -- no platform-specific code needed here,
+        unlike the taskbar/foreground-focus fixes elsewhere in this file,
+        which are Windows-only workarounds for overrideredirect's own
+        side effects. Called once at startup and again after Settings is
+        saved, since this can be toggled at runtime."""
+        self.root.attributes("-topmost", bool(self.cfg.get("always_on_top", False)))
 
     def _build_layout(self):
         status_row = ttk.Frame(self.body)
@@ -503,6 +514,7 @@ class WinkWindow:
 
     def _on_settings_dialog_saved(self, new_cfg):
         self.cfg = new_cfg
+        self._apply_always_on_top()
         self.on_settings_saved(new_cfg)
 
     def set_status(self, state):
@@ -1068,6 +1080,11 @@ class SettingsDialog(tk.Toplevel):
             self.body, text="Minimize button (–) sends to tray instead of the taskbar",
             variable=self.minimize_to_tray_var,
         ).pack(anchor="w", padx=16, pady=(2, 0))
+        self.always_on_top_var = tk.BooleanVar(value=cfg.get("always_on_top", False))
+        ttk.Checkbutton(
+            self.body, text="Keep Wink's window on top of other windows",
+            variable=self.always_on_top_var,
+        ).pack(anchor="w", padx=16, pady=(2, 0))
 
         self._error_var = tk.StringVar(value="")
         ttk.Label(self.body, textvariable=self._error_var, foreground="#e57373", wraplength=380).pack(
@@ -1180,6 +1197,7 @@ class SettingsDialog(tk.Toplevel):
             new_cfg["anki_connect_url"] = self.anki_url_var.get().strip() or "http://127.0.0.1:8765"
             new_cfg["close_to_tray"] = self.close_to_tray_var.get()
             new_cfg["minimize_to_tray"] = self.minimize_to_tray_var.get()
+            new_cfg["always_on_top"] = self.always_on_top_var.get()
 
             video_hk = self.video_shortcut.get()
             audio_hk = self.audio_shortcut.get()

@@ -49,6 +49,11 @@ DEFAULT_CONFIG = {
     "anki_connect_url": "http://127.0.0.1:8765",
     "close_to_tray": True,
     "minimize_to_tray": True,
+    # Keeps the main window above other windows (Tk's -topmost attribute --
+    # see window.py's _apply_always_on_top). Off by default since it's a
+    # behavior change, not obviously wanted by everyone the way close/
+    # minimize-to-tray are.
+    "always_on_top": False,
 }
 
 # Guards concurrent access to config.json -- the settings dialog saves on

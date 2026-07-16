@@ -40,6 +40,8 @@ import time
 
 import requests
 
+from errors import TransientUserError, UserError
+
 logger = logging.getLogger("wink")
 
 _HTML_TAG = re.compile(r"<[^>]+>")
@@ -50,10 +52,30 @@ def _tag(corr_id):
 
 
 def anki_connect(url, action, **params):
-    resp = requests.post(url, json={"action": action, "version": 6, "params": params}, timeout=10)
-    resp.raise_for_status()
+    try:
+        resp = requests.post(url, json={"action": action, "version": 6, "params": params}, timeout=10)
+        resp.raise_for_status()
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        # Classified as a TransientUserError (not a bare exception) --
+        # this is far and away the most common "capture succeeded but the
+        # Anki insert didn't" case in practice: Anki isn't open yet, the
+        # AnkiConnect add-on isn't loaded, or Anki is momentarily busy
+        # enough not to answer. All of those are things that either fix
+        # themselves within a few seconds or are worth telling the user
+        # about directly -- see obs_client.py's _attach_with_retry, which
+        # is what actually retries on this.
+        raise TransientUserError(
+            f"Can't reach AnkiConnect at {url} -- make sure Anki is running with the AnkiConnect "
+            f"add-on installed and enabled ({e.__class__.__name__})."
+        ) from e
     data = resp.json()
     if data.get("error"):
+        # Left as a plain (unclassified/"pipe") error deliberately --
+        # AnkiConnect's own error strings cover everything from "note was
+        # not found" to internal Anki exceptions, and guessing at which
+        # of those are user-fixable from text alone would be more likely
+        # to mislabel something than to help. The exact message is still
+        # fully visible in wink.log and the toast either way.
         raise RuntimeError(f"AnkiConnect error on '{action}': {data['error']}")
     return data.get("result")
 
@@ -107,7 +129,14 @@ def _verify_fields_written(url, note_id, expected_fields, corr_id=None):
     tag = _tag(corr_id)
     fresh = anki_connect(url, "notesInfo", notes=[note_id])
     if not fresh:
-        raise RuntimeError(f"{tag}stage=anki-verify failed: note {note_id} no longer exists right after writing to it.")
+        # Not transient -- if the note is gone, retrying against the same
+        # note_id can't bring it back.
+        raise UserError(
+            f"{tag}stage=anki-verify failed: note {note_id} no longer exists right after writing to it -- it may "
+            "have been deleted or changed in Anki at that exact moment. The capture's media files are still on "
+            "disk (see wink.log for the temp folder) but weren't attached to any card.",
+            note_id=note_id,
+        )
     fresh_fields = fresh[0]["fields"]
     mismatches = []
     for field_name, expected_value in expected_fields.items():
@@ -115,10 +144,16 @@ def _verify_fields_written(url, note_id, expected_fields, corr_id=None):
         if actual != expected_value:
             mismatches.append(field_name)
     if mismatches:
-        raise RuntimeError(
+        # Transient -- per this function's own docstring, this is usually
+        # a sync/collection-lock timing issue that clears up within a few
+        # seconds, so it's worth obs_client.py's _attach_with_retry
+        # automatically trying again against this SAME note_id.
+        raise TransientUserError(
             f"{tag}stage=anki-verify failed: AnkiConnect reported success, but re-reading note {note_id} shows "
             f"field(s) {mismatches} don't have the new value -- the write did not actually take. This is usually "
-            f"a sync/collection-lock timing issue; try the capture again. See wink.log for the exact values compared."
+            "a sync/collection-lock timing issue; Wink will retry automatically. See wink.log for the exact "
+            "values compared.",
+            note_id=note_id,
         )
     logger.info("%sstage=anki-verify confirmed all %d written field(s) on note %s.", tag, len(expected_fields), note_id)
 
@@ -159,16 +194,28 @@ def _make_ts():
     return time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"{int((now % 1) * 1000):03d}"
 
 
-def send_capture_to_anki(cfg, video_path=None, thumb_path=None, poster_path=None, audio_path=None, corr_id=None):
+def send_capture_to_anki(cfg, video_path=None, thumb_path=None, poster_path=None, audio_path=None, note_id=None, corr_id=None):
     """Uploads whichever of {video, picture frame, video poster, audio}
-    were produced by a capture, into their configured fields on the most
-    recently modified note. Any of the four may be None/absent -- the
-    video hotkey passes video_path/thumb_path/poster_path/audio_path
-    (poster and audio each optional depending on config), the audio-only
-    hotkey passes just audio_path, and a video/everything capture that had
-    a manual screenshot taken mid-recording passes thumb_path/poster_path
-    as None on purpose (see obs_client.Recorder.stop()) so it doesn't
-    overwrite that screenshot's already-attached poster.
+    were produced by a capture, into their configured fields on the
+    target note. Any of the four may be None/absent -- the video hotkey
+    passes video_path/thumb_path/poster_path/audio_path (poster and audio
+    each optional depending on config), the audio-only hotkey passes just
+    audio_path, and a video/everything capture that had a manual
+    screenshot taken mid-recording passes thumb_path/poster_path as None
+    on purpose (see obs_client.Recorder.stop()) so it doesn't overwrite
+    that screenshot's already-attached poster.
+
+    note_id: if None (the normal, first-attempt case), the target note is
+    resolved as "most recently modified" the same as always. If given, it
+    is used AS-IS via get_note_by_id -- no fallback to "most recently
+    modified" if it's since vanished, unlike get_last_card_summary's
+    read-only lookup. This is deliberate: this function *writes* to Anki,
+    and a write landing on some other note than the one this specific
+    capture was meant for (because a retry silently re-resolved "most
+    recent" and something else had touched Anki in between) would be a
+    worse failure mode than just erroring out. note_id is how
+    obs_client.py's _attach_with_retry pins retries to the exact note the
+    first attempt resolved -- see its docstring.
 
     thumb_path and poster_path are two DIFFERENT files generated from the
     same source frame (see media.make_poster_copy): thumb_path is the
@@ -181,95 +228,119 @@ def send_capture_to_anki(cfg, video_path=None, thumb_path=None, poster_path=None
     to actually hold the new values -- callers should pass this straight
     to on_card_sent so the UI displays this exact note rather than
     independently re-resolving "most recently modified", which can race
-    against anything else touching notes in the meantime."""
+    against anything else touching notes in the meantime.
+
+    Raises errors.UserError (see errors.py) for anything a normal user
+    could plausibly fix themselves -- AnkiConnect unreachable, a
+    misconfigured field name, the target note having vanished -- and lets
+    everything else (an unrecognized/"pipe" failure) propagate as-is."""
     url = cfg["anki_connect_url"]
     ts = _make_ts()
-    note = get_most_recent_note(url, cfg["lookback_days"], corr_id=corr_id)
-    fields_to_update = {}
 
-    if video_path:
-        field_name = cfg["anki_field"]
-        if field_name not in note["fields"]:
-            raise RuntimeError(
-                f'Note type "{note["modelName"]}" has no field called "{field_name}". '
-                f'Edit anki_field in Settings. Available fields: {list(note["fields"].keys())}'
+    if note_id is not None:
+        note = get_note_by_id(url, note_id, corr_id=corr_id)
+        if note is None:
+            raise UserError(
+                f"{_tag(corr_id)}The note Wink was attaching this capture to (id {note_id}) no longer exists -- "
+                "it may have been deleted or changed in Anki while this capture was being processed. The "
+                "capture's media files are still on disk if you want to attach them by hand; see wink.log.",
+                note_id=note_id,
             )
-        # We write the BARE filename into the field, not an HTML tag -- see
-        # README.md ("Important" note) for why. We always replace rather
-        # than append: a field consumed as a single src= value can only
-        # sensibly hold one filename at a time.
-        fields_to_update[field_name] = _store_media(
-            url, video_path, ts, pathlib.Path(video_path).suffix, "video", corr_id=corr_id
-        )
+    else:
+        note = get_most_recent_note(url, cfg["lookback_days"], corr_id=corr_id)
 
-    # anki_poster_field keeps this app's established bare-filename
-    # convention (it's consumed by the same kind of custom card template
-    # as anki_field/Video -- see the comment above). Gets the overlaid
-    # "play" copy.
-    poster_field_name = (cfg.get("anki_poster_field") or "").strip()
-    if poster_path and os.path.exists(poster_path) and poster_field_name:
-        if poster_field_name in note["fields"]:
-            fields_to_update[poster_field_name] = _store_media(
-                url, poster_path, ts, ".jpg", "poster", tag="-poster", corr_id=corr_id
-            )
-        else:
-            logger.warning(
-                '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping poster field '
-                "(video will still be attached, just without a poster).",
-                _tag(corr_id), note["modelName"], poster_field_name,
+    try:
+        fields_to_update = {}
+
+        if video_path:
+            field_name = cfg["anki_field"]
+            if field_name not in note["fields"]:
+                raise UserError(
+                    f'Note type "{note["modelName"]}" has no field called "{field_name}". '
+                    f'Edit anki_field in Settings. Available fields: {list(note["fields"].keys())}'
+                )
+            # We write the BARE filename into the field, not an HTML tag --
+            # see README.md ("Important" note) for why. We always replace
+            # rather than append: a field consumed as a single src= value
+            # can only sensibly hold one filename at a time.
+            fields_to_update[field_name] = _store_media(
+                url, video_path, ts, pathlib.Path(video_path).suffix, "video", corr_id=corr_id
             )
 
-    # anki_picture_field is treated as a normal Anki media field, not a
-    # bare-filename one -- most note types render {{Picture}} expecting
-    # actual <img> HTML the way Anki's own note editor writes it, so a
-    # bare filename here just shows as literal text instead of an image.
-    # Gets the plain (non-overlaid) frame.
-    picture_field_name = (cfg.get("anki_picture_field") or "").strip()
-    if thumb_path and os.path.exists(thumb_path) and picture_field_name:
-        if picture_field_name in note["fields"]:
-            picture_filename = _store_media(url, thumb_path, ts, ".jpg", "picture", tag="-picture", corr_id=corr_id)
-            fields_to_update[picture_field_name] = f'<img src="{picture_filename}">'
-        else:
-            logger.warning(
-                '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping picture field '
-                "(video will still be attached, just without this field's image).",
-                _tag(corr_id), note["modelName"], picture_field_name,
+        # anki_poster_field keeps this app's established bare-filename
+        # convention (it's consumed by the same kind of custom card template
+        # as anki_field/Video -- see the comment above). Gets the overlaid
+        # "play" copy.
+        poster_field_name = (cfg.get("anki_poster_field") or "").strip()
+        if poster_path and os.path.exists(poster_path) and poster_field_name:
+            if poster_field_name in note["fields"]:
+                fields_to_update[poster_field_name] = _store_media(
+                    url, poster_path, ts, ".jpg", "poster", tag="-poster", corr_id=corr_id
+                )
+            else:
+                logger.warning(
+                    '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping poster field '
+                    "(video will still be attached, just without a poster).",
+                    _tag(corr_id), note["modelName"], poster_field_name,
+                )
+
+        # anki_picture_field is treated as a normal Anki media field, not a
+        # bare-filename one -- most note types render {{Picture}} expecting
+        # actual <img> HTML the way Anki's own note editor writes it, so a
+        # bare filename here just shows as literal text instead of an image.
+        # Gets the plain (non-overlaid) frame.
+        picture_field_name = (cfg.get("anki_picture_field") or "").strip()
+        if thumb_path and os.path.exists(thumb_path) and picture_field_name:
+            if picture_field_name in note["fields"]:
+                picture_filename = _store_media(url, thumb_path, ts, ".jpg", "picture", tag="-picture", corr_id=corr_id)
+                fields_to_update[picture_field_name] = f'<img src="{picture_filename}">'
+            else:
+                logger.warning(
+                    '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping picture field '
+                    "(video will still be attached, just without this field's image).",
+                    _tag(corr_id), note["modelName"], picture_field_name,
+                )
+
+        audio_field_name = (cfg.get("anki_audio_field") or "").strip()
+        if audio_path and os.path.exists(audio_path) and audio_field_name:
+            if audio_field_name in note["fields"]:
+                # Audio uses Anki's own native [sound:...] tag handling --
+                # unlike Video/VideoPoster, this field's raw content IS the
+                # tag, not a bare filename for a template to build markup from.
+                audio_filename = _store_media(url, audio_path, ts, ".mp3", "audio", corr_id=corr_id)
+                fields_to_update[audio_field_name] = f"[sound:{audio_filename}]"
+            else:
+                logger.warning(
+                    '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping audio.',
+                    _tag(corr_id), note["modelName"], audio_field_name,
+                )
+
+        if not fields_to_update:
+            # Previously this just logged a warning and returned -- which
+            # meant the audio-only hotkey (video_path/thumb_path both None,
+            # so this is the ONLY thing the call was trying to do) could
+            # fail completely with nothing but a line in wink.log to show
+            # for it. Raising here instead means it reaches the caller and
+            # gets surfaced via on_error, not just the log file. The most
+            # common real cause is anki_audio_field in Settings not
+            # matching the note type's actual field name exactly
+            # (case-sensitive) -- see the warning logged just above this.
+            raise UserError(
+                f"{_tag(corr_id)}stage=anki-field-write nothing to attach -- no matching fields configured for this "
+                "capture. Check the field names in Settings match your Anki note type exactly (see wink.log for details)."
             )
 
-    audio_field_name = (cfg.get("anki_audio_field") or "").strip()
-    if audio_path and os.path.exists(audio_path) and audio_field_name:
-        if audio_field_name in note["fields"]:
-            # Audio uses Anki's own native [sound:...] tag handling --
-            # unlike Video/VideoPoster, this field's raw content IS the
-            # tag, not a bare filename for a template to build markup from.
-            audio_filename = _store_media(url, audio_path, ts, ".mp3", "audio", corr_id=corr_id)
-            fields_to_update[audio_field_name] = f"[sound:{audio_filename}]"
-        else:
-            logger.warning(
-                '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping audio.',
-                _tag(corr_id), note["modelName"], audio_field_name,
-            )
-
-    if not fields_to_update:
-        # Previously this just logged a warning and returned -- which meant
-        # the audio-only hotkey (video_path/thumb_path both None, so this is
-        # the ONLY thing the call was trying to do) could fail completely
-        # with nothing but a line in wink.log to show for it: OBS would
-        # record fine, but the card would never be touched. Raising here
-        # instead means that failure reaches the caller (obs_client.Recorder
-        # .stop()) and gets surfaced in the window via on_error, not just
-        # the log file. The most common real cause is anki_audio_field in
-        # Settings not matching the note type's actual field name exactly
-        # (case-sensitive) -- see the warning logged just above this, which
-        # names the field it looked for.
-        raise RuntimeError(
-            f"{_tag(corr_id)}stage=anki-field-write nothing to attach -- no matching fields configured for this "
-            "capture. Check the field names in Settings match your Anki note type exactly (see wink.log for details)."
-        )
-
-    logger.info("%sstage=anki-field-write writing fields: %s", _tag(corr_id), list(fields_to_update.keys()))
-    anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": fields_to_update})
-    _verify_fields_written(url, note["noteId"], fields_to_update, corr_id=corr_id)
+        logger.info("%sstage=anki-field-write writing fields: %s", _tag(corr_id), list(fields_to_update.keys()))
+        anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": fields_to_update})
+        _verify_fields_written(url, note["noteId"], fields_to_update, corr_id=corr_id)
+    except UserError as e:
+        # Backfill note_id for anything raised without already knowing it
+        # (e.g. a TransientUserError from anki_connect() itself, which has
+        # no idea what note it was called on behalf of) -- this is what
+        # lets _attach_with_retry pin a retry to this exact note.
+        if e.note_id is None:
+            e.note_id = note["noteId"]
+        raise
 
     preview_field = next(iter(note["fields"].values()))["value"]
     preview = (preview_field or "")[:60] or str(note["noteId"])
@@ -277,65 +348,88 @@ def send_capture_to_anki(cfg, video_path=None, thumb_path=None, poster_path=None
     return note["noteId"]
 
 
-def send_screenshot_as_poster(cfg, plain_path=None, poster_path=None, corr_id=None):
+def send_screenshot_as_poster(cfg, plain_path=None, poster_path=None, note_id=None, corr_id=None):
     """Uploads a manually-captured screenshot, replacing whatever was on
-    the most recently modified note before (the auto-picked video frame,
-    or an earlier screenshot). plain_path and poster_path are two
-    different files from the same screenshot (see media.make_poster_copy)
-    -- plain_path (no overlay) goes into anki_picture_field as <img> HTML,
-    poster_path (with the play-icon overlay) goes into anki_poster_field
-    as a bare filename, matching send_capture_to_anki's split for the
-    same reasons (see its docstring).
+    the target note before (the auto-picked video frame, or an earlier
+    screenshot). plain_path and poster_path are two different files from
+    the same screenshot (see media.make_poster_copy) -- plain_path (no
+    overlay) goes into anki_picture_field as <img> HTML, poster_path
+    (with the play-icon overlay) goes into anki_poster_field as a bare
+    filename, matching send_capture_to_anki's split for the same reasons
+    (see its docstring).
+
+    note_id: same contract as send_capture_to_anki's note_id parameter --
+    None resolves "most recently modified" as before; given, it's used
+    as-is with no silent fallback, so a retry always lands on the exact
+    note the first attempt targeted. See send_capture_to_anki's docstring
+    for why that matters.
 
     Returns the note_id written to (verified -- see
-    _verify_fields_written), same contract as send_capture_to_anki."""
+    _verify_fields_written), same contract as send_capture_to_anki.
+    Raises errors.UserError for user-fixable failures -- see
+    send_capture_to_anki's docstring."""
     url = cfg["anki_connect_url"]
     poster_field_name = (cfg.get("anki_poster_field") or "").strip()
     picture_field_name = (cfg.get("anki_picture_field") or "").strip()
     if not poster_field_name and not picture_field_name:
-        raise RuntimeError(
+        raise UserError(
             f"{_tag(corr_id)}stage=anki-field-write neither anki_poster_field nor anki_picture_field is "
             "configured -- nothing to attach the screenshot to."
         )
 
-    note = get_most_recent_note(url, cfg["lookback_days"], corr_id=corr_id)
-
-    ts = _make_ts()
-    fields_to_update = {}
-
-    if poster_path and poster_field_name:
-        if poster_field_name in note["fields"]:
-            fields_to_update[poster_field_name] = _store_media(
-                url, poster_path, ts, ".jpg", "screenshot poster", tag="-poster", corr_id=corr_id
+    if note_id is not None:
+        note = get_note_by_id(url, note_id, corr_id=corr_id)
+        if note is None:
+            raise UserError(
+                f"{_tag(corr_id)}The note Wink was attaching this screenshot to (id {note_id}) no longer exists -- "
+                "it may have been deleted or changed in Anki while this screenshot was being processed. The "
+                "screenshot's image files are still on disk if you want to attach them by hand; see wink.log.",
+                note_id=note_id,
             )
-        else:
-            logger.warning(
-                '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping poster field for this screenshot.',
-                _tag(corr_id), note["modelName"], poster_field_name,
+    else:
+        note = get_most_recent_note(url, cfg["lookback_days"], corr_id=corr_id)
+
+    try:
+        ts = _make_ts()
+        fields_to_update = {}
+
+        if poster_path and poster_field_name:
+            if poster_field_name in note["fields"]:
+                fields_to_update[poster_field_name] = _store_media(
+                    url, poster_path, ts, ".jpg", "screenshot poster", tag="-poster", corr_id=corr_id
+                )
+            else:
+                logger.warning(
+                    '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping poster field for this screenshot.',
+                    _tag(corr_id), note["modelName"], poster_field_name,
+                )
+
+        if plain_path and picture_field_name:
+            if picture_field_name in note["fields"]:
+                picture_filename = _store_media(
+                    url, plain_path, ts, ".jpg", "screenshot picture", tag="-picture", corr_id=corr_id
+                )
+                fields_to_update[picture_field_name] = f'<img src="{picture_filename}">'
+            else:
+                logger.warning(
+                    '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping picture field for this screenshot.',
+                    _tag(corr_id), note["modelName"], picture_field_name,
+                )
+
+        if not fields_to_update:
+            raise UserError(
+                f'{_tag(corr_id)}stage=anki-field-write note type "{note["modelName"]}" has neither a '
+                f'"{poster_field_name}" nor a "{picture_field_name}" field. '
+                "Edit anki_poster_field/anki_picture_field in Settings."
             )
 
-    if plain_path and picture_field_name:
-        if picture_field_name in note["fields"]:
-            picture_filename = _store_media(
-                url, plain_path, ts, ".jpg", "screenshot picture", tag="-picture", corr_id=corr_id
-            )
-            fields_to_update[picture_field_name] = f'<img src="{picture_filename}">'
-        else:
-            logger.warning(
-                '%sstage=anki-field-write note type "%s" has no field called "%s" -- skipping picture field for this screenshot.',
-                _tag(corr_id), note["modelName"], picture_field_name,
-            )
-
-    if not fields_to_update:
-        raise RuntimeError(
-            f'{_tag(corr_id)}stage=anki-field-write note type "{note["modelName"]}" has neither a '
-            f'"{poster_field_name}" nor a "{picture_field_name}" field. '
-            "Edit anki_poster_field/anki_picture_field in Settings."
-        )
-
-    logger.info("%sstage=anki-field-write writing fields: %s", _tag(corr_id), list(fields_to_update.keys()))
-    anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": fields_to_update})
-    _verify_fields_written(url, note["noteId"], fields_to_update, corr_id=corr_id)
+        logger.info("%sstage=anki-field-write writing fields: %s", _tag(corr_id), list(fields_to_update.keys()))
+        anki_connect(url, "updateNoteFields", note={"id": note["noteId"], "fields": fields_to_update})
+        _verify_fields_written(url, note["noteId"], fields_to_update, corr_id=corr_id)
+    except UserError as e:
+        if e.note_id is None:
+            e.note_id = note["noteId"]
+        raise
 
     logger.info("%sScreenshot set (fields: %s)", _tag(corr_id), list(fields_to_update.keys()))
     return note["noteId"]

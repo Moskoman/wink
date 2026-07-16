@@ -17,9 +17,23 @@ import subprocess
 import sys
 import time
 
+from errors import UserError
 from paths import get_bundled_dir
 
 logger = logging.getLogger("wink")
+
+
+def _looks_like_disk_full(stderr):
+    """Best-effort sniff of ffmpeg's stderr for a disk-full condition --
+    there's no distinct exit code for this, ffmpeg just reports it as
+    plain text, so this is inherently a heuristic rather than a fully
+    reliable signal. Matches both Windows' and Linux's wording (Wink's
+    dev sandbox runs on Linux even though the shipped app is
+    Windows-only, so both get exercised). A disk-full that doesn't match
+    either phrase just falls through to the generic "pipe" error path --
+    less specific, but not wrong."""
+    lowered = (stderr or "").lower()
+    return "no space left on device" in lowered or "there is not enough space" in lowered
 
 
 def _run_ffmpeg(cmd):
@@ -52,7 +66,7 @@ def get_ffmpeg_exe():
 def require_ffmpeg():
     exe = get_ffmpeg_exe()
     if exe == "ffmpeg" and shutil.which("ffmpeg") is None:
-        raise RuntimeError(
+        raise UserError(
             "ffmpeg not found on PATH. Install it (https://ffmpeg.org/download.html) "
             "and make sure ffmpeg's folder is added to your system PATH, then restart Wink."
         )
@@ -144,6 +158,11 @@ def prepare_for_anki(source_path, tmp_dir):
         result = _run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
+        if _looks_like_disk_full(result.stderr):
+            raise UserError(
+                "ffmpeg ran out of disk space while encoding this capture for Anki. Free up space on the drive "
+                f"Wink's temp folder lives on and try again.\n{result.stderr[-500:]}"
+            )
         raise RuntimeError(f"ffmpeg conversion failed:\n{result.stderr[-1000:]}")
 
     return webm_path
@@ -177,6 +196,11 @@ def extract_audio(source_path, tmp_dir):
         result = _run_ffmpeg(encode_cmd)
 
     if result.returncode != 0:
+        if _looks_like_disk_full(result.stderr):
+            raise UserError(
+                "ffmpeg ran out of disk space while extracting audio for Anki. Free up space on the drive "
+                f"Wink's temp folder lives on and try again.\n{result.stderr[-500:]}"
+            )
         raise RuntimeError(f"ffmpeg audio extraction failed:\n{result.stderr[-1000:]}")
 
     return mp3_path
