@@ -18,7 +18,7 @@ import sys
 import time
 
 from errors import UserError
-from paths import get_bundled_dir
+from paths import get_bundled_dir, get_vendor_ffmpeg_dir
 
 logger = logging.getLogger("wink")
 
@@ -56,15 +56,32 @@ def run_ffmpeg(cmd):
 
 
 def get_ffmpeg_exe():
-    """Path to invoke for ffmpeg. Prefers a copy bundled next to a frozen
-    PyInstaller build (see build.py / paths.get_bundled_dir()), falling
-    back to whatever's on PATH -- the same lookup dev mode has always
-    used."""
+    """Path to invoke for ffmpeg. Priority order:
+
+    1. A frozen PyInstaller build's bundled copy (see build.py /
+       paths.get_bundled_dir()) -- the packaged .exe never touches PATH.
+    2. wink/vendor/ffmpeg/ffmpeg.exe -- a specific, pinned ffmpeg
+       version fetched by fetch_ffmpeg.py (run it once; see its
+       docstring). Added after a system-PATH ffmpeg turned out to be a
+       real, silent failure mode: testing ffmpeg_capture.py's ddagrab
+       capture against a stale ffmpeg 4.2.3 on PATH failed with an
+       opaque "No such file or directory" several stages downstream,
+       and the actual cause (ddagrab was only added in ffmpeg 6.0) only
+       showed up once the raw ffmpeg stderr was captured and read by
+       hand. Vendoring a known-good pinned version means dev mode
+       doesn't depend on whatever happens to be globally installed.
+    3. Whatever's on PATH -- the original fallback, unchanged, so
+       nothing breaks for anyone who hasn't run fetch_ffmpeg.py yet."""
     bundled = get_bundled_dir()
     if bundled is not None:
         candidate = bundled / "ffmpeg" / "ffmpeg.exe"
         if candidate.exists():
             return str(candidate)
+
+    vendored = get_vendor_ffmpeg_dir() / "ffmpeg.exe"
+    if vendored.exists():
+        return str(vendored)
+
     return "ffmpeg"
 
 

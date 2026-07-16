@@ -10,6 +10,10 @@ wink/dist/
 wink/build_assets/
 wink/Wink.spec
 
+# Vendored ffmpeg (see wink/fetch_ffmpeg.py) -- ~100MB+ binaries,
+# re-fetched per machine/checkout rather than committed.
+wink/vendor/
+
 # Post-commit auto-build log (see scripts/post-commit)
 scripts/post-commit-build.log
 

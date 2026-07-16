@@ -36,14 +36,38 @@ except AttributeError:  # Pillow < 9.1
 
 
 def find_ffmpeg_pair():
-    """Locates ffmpeg.exe (and ffprobe.exe) to bundle. Prefers a PATH
-    directory that has BOTH ffmpeg.exe and ffprobe.exe together -- the
-    layout of an official ffmpeg.org build -- over just taking whichever
-    ffmpeg.exe happens to be first on PATH. Some other tools install their
-    own unrelated ffmpeg.exe (e.g. ImageMagick ships a delegate shim under
+    """Locates ffmpeg.exe (and ffprobe.exe) to bundle.
+
+    Checks wink/vendor/ffmpeg/ first (see fetch_ffmpeg.py) -- the exact
+    same pinned build media.get_ffmpeg_exe() prefers in dev mode. This
+    matters: before this check existed, a frozen build always bundled
+    whatever ffmpeg happened to be on the machine's PATH at build time,
+    with no guarantee it was the same version (or even a working one --
+    see fetch_ffmpeg.py's docstring for the ffmpeg-4.2.3-lacks-ddagrab
+    incident this was written in response to) that dev mode was actually
+    tested against. Running fetch_ffmpeg.py once before building means
+    the shipped .exe gets the exact same tested ffmpeg every time,
+    regardless of what's globally installed on whichever machine runs
+    build.py.
+
+    Falls back to scanning PATH (unchanged from before) if the vendor
+    directory hasn't been populated yet -- prefers a PATH directory that
+    has BOTH ffmpeg.exe and ffprobe.exe together -- the layout of an
+    official ffmpeg.org build -- over just taking whichever ffmpeg.exe
+    happens to be first on PATH. Some other tools install their own
+    unrelated ffmpeg.exe (e.g. ImageMagick ships a delegate shim under
     that exact name); grabbing one of those instead of the real thing
     would silently bundle an ffmpeg that likely lacks libvpx-vp9/libopus
     support, without any error until the very first capture fails."""
+    sys.path.insert(0, str(HERE))
+    from paths import get_vendor_ffmpeg_dir
+
+    vendor_dir = get_vendor_ffmpeg_dir()
+    vendored_ffmpeg = vendor_dir / "ffmpeg.exe"
+    vendored_ffprobe = vendor_dir / "ffprobe.exe"
+    if vendored_ffmpeg.exists():
+        return str(vendored_ffmpeg), (str(vendored_ffprobe) if vendored_ffprobe.exists() else None)
+
     for d in os.environ.get("PATH", "").split(os.pathsep):
         d = d.strip('"')
         if not d:
@@ -129,7 +153,7 @@ def build_icon():
 
 
 def main():
-    print("Locating ffmpeg on PATH to bundle...")
+    print("Locating ffmpeg to bundle (wink/vendor/ffmpeg/ if populated, else PATH)...")
     ffmpeg_path, ffprobe_path = find_ffmpeg_pair()
     if ffmpeg_path is None:
         print("ERROR: ffmpeg not found on PATH. Install it and make sure it's on PATH before building.")

@@ -31,3 +31,17 @@ def get_bundled_dir():
     if getattr(sys, "frozen", False):
         return pathlib.Path(getattr(sys, "_MEIPASS", pathlib.Path(sys.executable).parent))
     return None
+
+
+def get_vendor_ffmpeg_dir():
+    """Where fetch_ffmpeg.py vendors a pinned ffmpeg.exe/ffprobe.exe for
+    dev mode (see that script's docstring for why: a system-PATH ffmpeg
+    can silently be years out of date -- that's exactly what caused
+    ffmpeg_capture.py's ddagrab filter to fail with no useful error,
+    tracked down the hard way). Always wink/vendor/ffmpeg/ next to this
+    file, regardless of frozen/dev mode -- build.py's find_ffmpeg_pair()
+    checks the same path so a frozen build made from this checkout
+    bundles the identical pinned version dev mode was tested against.
+    Doesn't check existence -- callers should do that themselves, same
+    as get_bundled_dir()'s callers already do."""
+    return pathlib.Path(__file__).resolve().parent / "vendor" / "ffmpeg"

@@ -1,3 +1,6 @@
 -r requirements.txt
 pyinstaller>=6.3
 pytest>=7.0
+# Extracts the .7z archive fetch_ffmpeg.py downloads (gyan.dev full
+# builds ship as .7z, not .zip) -- dev-only, not needed at Wink runtime.
+py7zr>=0.20

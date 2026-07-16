@@ -167,9 +167,10 @@ pip install -r requirements-dev.txt
 python build.py
 ```
 
-`build.py` looks up your already-installed `ffmpeg` (and `ffprobe`, if
-present) on `PATH` and bundles them into the build, so you need ffmpeg on
-`PATH` at **build** time even though the resulting `.exe` won't need it on
+`build.py` bundles ffmpeg from `wink/vendor/ffmpeg/` if you've run
+`python fetch_ffmpeg.py` (recommended — see README.md's Prerequisites),
+otherwise falls back to whatever `ffmpeg`/`ffprobe` it finds on `PATH` at
+**build** time. Either way, the resulting `.exe` won't need ffmpeg on
 `PATH` at **run** time. Output lands at `wink/dist/Wink.exe`. The packaged
 exe stores `config.json` and `wink.log` under `%APPDATA%\Wink` instead of
 next to the script (see `paths.py`), since a single-file exe doesn't have
@@ -185,5 +186,4 @@ python install_hooks.py
 This installs `scripts/post-commit` into `.git/hooks/`. From then on, every
 `git commit` triggers `python build.py` right after — the commit itself is
 never blocked or failed by a build problem, it just logs a warning if the
-build didn't succeed. Delete `.git/hooks/post-commit` any time to turn it
-back off.
+build didn't succee

@@ -42,6 +42,38 @@ def test_require_ffmpeg_raises_user_error_when_missing(monkeypatch):
         media.require_ffmpeg()
 
 
+# ---------------------------------------------------------------------------
+# get_ffmpeg_exe -- priority order added for fetch_ffmpeg.py's vendored
+# copy (see media.get_ffmpeg_exe's docstring: bundled > vendored > PATH).
+# ---------------------------------------------------------------------------
+
+def test_get_ffmpeg_exe_prefers_vendored_over_path(monkeypatch, tmp_path):
+    vendor_dir = tmp_path / "vendor_ffmpeg"
+    vendor_dir.mkdir()
+    (vendor_dir / "ffmpeg.exe").write_text("fake")
+    monkeypatch.setattr(media, "get_bundled_dir", lambda: None)
+    monkeypatch.setattr(media, "get_vendor_ffmpeg_dir", lambda: vendor_dir)
+    assert media.get_ffmpeg_exe() == str(vendor_dir / "ffmpeg.exe")
+
+
+def test_get_ffmpeg_exe_falls_back_to_path_when_nothing_vendored(monkeypatch, tmp_path):
+    monkeypatch.setattr(media, "get_bundled_dir", lambda: None)
+    monkeypatch.setattr(media, "get_vendor_ffmpeg_dir", lambda: tmp_path / "does_not_exist")
+    assert media.get_ffmpeg_exe() == "ffmpeg"
+
+
+def test_get_ffmpeg_exe_prefers_bundled_over_vendored(monkeypatch, tmp_path):
+    bundled_dir = tmp_path / "bundled"
+    (bundled_dir / "ffmpeg").mkdir(parents=True)
+    (bundled_dir / "ffmpeg" / "ffmpeg.exe").write_text("fake-bundled")
+    vendor_dir = tmp_path / "vendor_ffmpeg"
+    vendor_dir.mkdir()
+    (vendor_dir / "ffmpeg.exe").write_text("fake-vendored")
+    monkeypatch.setattr(media, "get_bundled_dir", lambda: bundled_dir)
+    monkeypatch.setattr(media, "get_vendor_ffmpeg_dir", lambda: vendor_dir)
+    assert media.get_ffmpeg_exe() == str(bundled_dir / "ffmpeg" / "ffmpeg.exe")
+
+
 class _FakeFfmpegResult:
     def __init__(self, returncode, stderr):
         self.returncode = returncode

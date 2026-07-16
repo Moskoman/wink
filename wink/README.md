@@ -100,13 +100,26 @@ You can run Wink either way:
 - **OBS Studio** (28.0+ has the WebSocket server built in — no plugin needed).
 - **Python 3.9+**, with **Tkinter** available (bundled with the standard
   python.org Windows installer by default — no extra step needed there).
-- **ffmpeg** (including `ffprobe`, which ships with it), available on your
-  system `PATH` — required when running from source, and must have
-  `libvpx-vp9`, `libopus`, and `libmp3lame` encoder support built in (all
-  included in essentially every standard ffmpeg build/download, including
-  the official Windows builds). Download from https://ffmpeg.org/download.html.
-  Not needed separately if you're running the packaged `Wink.exe` — ffmpeg
-  is bundled inside it.
+- **ffmpeg** (including `ffprobe`, which ships with it), needed when
+  running from source. Two ways to get it:
+  - **Recommended:** `python fetch_ffmpeg.py` (needs `py7zr`, in
+    `requirements-dev.txt`) — downloads a specific, pinned ffmpeg
+    version into `wink/vendor/ffmpeg/`, which `media.get_ffmpeg_exe()`
+    then prefers over anything on PATH. Run this once per checkout.
+    Also required for the experimental ffmpeg-test hotkey
+    (`ffmpeg_capture.py`), which needs ffmpeg 6.0+ for the `ddagrab`
+    filter — a plain system-PATH ffmpeg install is very often older
+    than that and will silently fail that one hotkey with no useful
+    error (see `fetch_ffmpeg.py`'s docstring for the real incident that
+    motivated this).
+  - Or: any ffmpeg on your system `PATH` with `libvpx-vp9`, `libopus`,
+    and `libmp3lame` encoder support (all included in essentially every
+    standard build). Fine for the OBS-based hotkeys; not new enough for
+    the ffmpeg-test hotkey unless it's 6.0+.
+
+  Not needed separately if you're running the packaged `Wink.exe` —
+  ffmpeg is bundled inside it (`build.py` uses the vendored copy above
+  if present, else falls back to PATH the same way).
 - **Anki** running with the **AnkiConnect** add-on (code `2055492159`).
 - **Pillow** and **pystray** (installed automatically via `requirements.txt`)
   — thumbnail/play-icon rendering and the system tray icon, respectively.
@@ -128,16 +141,4 @@ You can run Wink either way:
 - `tray.py` — the system tray icon and its menu (pystray).
 - `logging_setup.py` — rotating log file (`wink.log`), console mirroring
   when run from an interactive terminal.
-- `build.py` — builds a standalone `Wink.exe` via PyInstaller (see
-  INSTALLATION.md).
-- `requirements.txt` / `requirements-dev.txt` — Python dependencies (the
-  latter adds PyInstaller, only needed for building the .exe).
-- `config.json` — created on first run; your local settings, editable via
-  the app's Settings screen (not tracked/shared — contains your OBS
-  password).
-- `wink.log` — created at runtime; rotating log (not tracked/shared).
-- `INSTALLATION.md` / `TROUBLESHOOTING.md` — setup and fixes.
-
-The version shown in the window title and tray tooltip (`Wink vX.YYY`) is
-handy to have on hand if you're troubleshooting, since Wink needs to be
-restarted after any update for the new code to actually take effect.
+- `build.py` �
