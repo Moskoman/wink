@@ -142,42 +142,94 @@ def _popen_kwargs():
     return kwargs
 
 
+class _DdagrabHandle:
+    """Bundles the ddagrab ffmpeg Popen with a background thread that
+    continuously drains its stderr into an in-memory buffer.
+
+    Two independent reasons this exists, found by debugging the first
+    real-world test run (video.mp4 was never created, and the only clue
+    was an opaque "ffmpeg AV mux failed: ... No such file or directory"
+    several stages later, from a completely different ffmpeg invocation):
+
+    1. stderr=PIPE with nothing ever reading it is a real deadlock risk,
+       not just a diagnostics gap -- ffmpeg writes its banner plus
+       ongoing encode-progress lines to stderr continuously, and once
+       the OS pipe buffer fills (64KB-ish on Windows), ffmpeg blocks on
+       the write() and stops making progress entirely, including never
+       reacting to the 'q' stdin command -- exactly matching the
+       "didn't stop gracefully on 'q' -- terminating" warning that led
+       nowhere useful. Continuously draining stderr on its own thread
+       prevents this regardless of how long the hotkey is held.
+    2. It gives stop_ddagrab()/FfmpegAvCapture.stop() something to show
+       the user (and put in the log) when ddagrab exits early or never
+       produces output_path -- ddagrab can fail for reasons that have
+       nothing to do with Wink's own code (wrong output_idx, Desktop
+       Duplication unavailable over RDP/on this GPU driver, an
+       exclusive-fullscreen app blocking capture, ...), and previously
+       that failure was completely silent -- the mux step several
+       seconds later was the first thing to notice, with no indication
+       of *why*."""
+
+    def __init__(self, proc, start_ts):
+        self.proc = proc
+        self.start_ts = start_ts
+        self._stderr_lines = []
+        self._thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._thread.start()
+
+    def _drain_stderr(self):
+        try:
+            if self.proc.stderr:
+                for raw_line in self.proc.stderr:
+                    self._stderr_lines.append(raw_line.decode("utf-8", errors="replace"))
+        except Exception:
+            pass
+
+    def stderr_text(self):
+        self._thread.join(timeout=2)
+        return "".join(self._stderr_lines)
+
+
 def _start_ddagrab(output_path, framerate=30):
     """Spawns a long-running ffmpeg ddagrab capture, left running (no
     -t) until _stop_ddagrab() tells it to finish -- a capture's length
-    is however long the hotkey is held, not known up front. Returns
-    (proc, start_ts); start_ts is measured right after Popen() returns,
-    which is an approximation of "capture actually began" (there's
-    unavoidable process spin-up latency -- ffmpeg loading, DXGI
-    initializing -- between Popen() returning and the first real frame
-    being grabbed) rather than a precise first-frame timestamp. Good
-    enough for the naive trim-based sync this first pass uses; see this
-    module's docstring for the more precise alternative if that turns
-    out not to be good enough."""
+    is however long the hotkey is held, not known up front. Returns a
+    _DdagrabHandle; handle.start_ts is measured right after Popen()
+    returns, which is an approximation of "capture actually began"
+    (there's unavoidable process spin-up latency -- ffmpeg loading,
+    DXGI initializing -- between Popen() returning and the first real
+    frame being grabbed) rather than a precise first-frame timestamp.
+    Good enough for the naive trim-based sync this first pass uses; see
+    this module's docstring for the more precise alternative if that
+    turns out not to be good enough."""
     media.require_ffmpeg()
     ffmpeg_exe = media.get_ffmpeg_exe()
     cmd = _ddagrab_video_cmd(ffmpeg_exe, output_path, framerate)
     proc = subprocess.Popen(cmd, **_popen_kwargs())
     start_ts = time.time()
-    return proc, start_ts
+    return _DdagrabHandle(proc, start_ts)
 
 
-def _stop_ddagrab(proc, timeout=10):
+def _stop_ddagrab(handle, timeout=10):
     """Asks a running ddagrab ffmpeg process to stop gracefully by
     sending 'q' on stdin -- the same key ffmpeg's own interactive
     console listens for to finish encoding and properly finalize the
     output file (moov atom / index), rather than leaving a truncated
     file behind the way killing the process outright would. Falls back
     to terminate()/kill() if it doesn't exit in time."""
-    if proc is None:
+    if handle is None:
         return
+    proc = handle.proc
     try:
         if proc.stdin:
             proc.stdin.write(b"q")
             proc.stdin.flush()
         proc.wait(timeout=timeout)
     except Exception:
-        logger.warning("ddagrab process didn't stop gracefully on 'q' -- terminating.")
+        logger.warning(
+            "ddagrab process didn't stop gracefully on 'q' (already exited=%s) -- terminating.",
+            proc.poll() is not None,
+        )
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -309,8 +361,7 @@ class FfmpegAvCapture:
         self._tmp_dir = None
         self._video_path = None
         self._audio_path = None
-        self._video_proc = None
-        self._video_start_ts = None
+        self._video_handle = None
         self._audio_capture = None
         self.on_state_change = on_state_change or (lambda state: None)
         self.on_card_sent = on_card_sent or (lambda note_id: None)
@@ -354,7 +405,7 @@ class FfmpegAvCapture:
                 return
 
             try:
-                video_proc, video_start_ts = _start_ddagrab(video_path)
+                video_handle = _start_ddagrab(video_path)
             except Exception as e:
                 logger.error("[%s] stage=ffmpeg-test-video-start failed: %s", corr_id, e)
                 self.on_error(f"Could not start ddagrab video capture: {e}")
@@ -367,8 +418,7 @@ class FfmpegAvCapture:
             self._tmp_dir = tmp_dir
             self._video_path = video_path
             self._audio_path = audio_path
-            self._video_proc = video_proc
-            self._video_start_ts = video_start_ts
+            self._video_handle = video_handle
             self._audio_capture = audio_capture
             self.state = _CaptureState.RECORDING
 
@@ -391,22 +441,28 @@ class FfmpegAvCapture:
             tmp_dir = self._tmp_dir
             video_path = self._video_path
             audio_path = self._audio_path
-            video_proc = self._video_proc
-            video_start_ts = self._video_start_ts
+            video_handle = self._video_handle
             audio_capture = self._audio_capture
-            self._video_proc = None
+            self._video_handle = None
             self._audio_capture = None
             self.state = _CaptureState.PROCESSING
         # Lock released here.
 
         audio_start_ts = audio_capture.stop() if audio_capture else None
-        _stop_ddagrab(video_proc)
+        _stop_ddagrab(video_handle)
 
         self.on_state_change("processing")
         self.on_capture_state("video", "processing")
 
         try:
-            video_trim, audio_trim = _compute_trim_seconds(video_start_ts, audio_start_ts)
+            if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
+                stderr_full = video_handle.stderr_text() if video_handle else ""
+                logger.error("[%s] stage=ddagrab-missing-output ddagrab's full stderr:\n%s", corr_id, stderr_full)
+                raise RuntimeError(
+                    "ddagrab produced no video output -- see wink log (line above this one) for its full ffmpeg "
+                    f"stderr.\nLast part of it:\n{stderr_full[-800:]}"
+                )
+            video_trim, audio_trim = _compute_trim_seconds(video_handle.start_ts, audio_start_ts)
             logger.info("[%s] stage=av-mux trimming video=%.3fs audio=%.3fs to align.", corr_id, video_trim, audio_trim)
             muxed_path = _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr_id)
 

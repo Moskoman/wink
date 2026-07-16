@@ -221,11 +221,24 @@ def register_hotkeys(cfg, recorder, logger, ffmpeg_test_capture=None):
         if ffmpeg_test_capture is not None:
             ff_hk = cfg["hotkey_test_ffmpeg"]
             ff_combo = _hotkey_combo_string(ff_hk)
+            # Debounced the same way the screenshot hotkey is (see
+            # on_shot_press above) -- OS key-repeat otherwise re-fires the
+            # press callback continuously while the combo is held, and
+            # since ffmpeg_test_capture.start() is a no-op once already
+            # recording, that was previously just log spam ("Already busy
+            # (state=recording)" dozens of times a second), not a
+            # functional bug -- but it drowned out real log output while
+            # debugging capture failures.
+            ff_state = {"down": False}
 
             def on_ff_press():
+                if ff_state["down"]:
+                    return
+                ff_state["down"] = True
                 threading.Thread(target=ffmpeg_test_capture.start, daemon=True).start()
 
             def on_ff_release():
+                ff_state["down"] = False
                 threading.Thread(target=ffmpeg_test_capture.stop, daemon=True).start()
 
             keyboard.add_hotkey(ff_combo, on_ff_press, suppress=True, trigger_on_release=False)
