@@ -18,6 +18,12 @@ Wraps the OBS WebSocket connection. Two things happen here:
    so one hotkey's release can never cut off a recording another hotkey
    started.
 
+   If a screenshot is taken while a video/everything recording is in
+   progress, that screenshot -- a deliberate, explicit action -- wins
+   over the recording's own automatic poster/picture extraction once the
+   recording finishes; see self._screenshot_during_recording and stop()'s
+   skip_auto_poster.
+
 2. Screenshots (screenshot hotkey) -- capture_screenshot() doesn't touch
    the recording state at all; it's a single instant GetSourceScreenshot
    request against whatever OBS's current program scene is, so it works
@@ -29,9 +35,20 @@ even if OBS isn't reachable yet, rather than exiting.
 
 on_state_change(state) is called with one of "disconnected", "idle",
 "recording", "processing" -- the window and tray icon both subscribe to
-this to reflect live status without polling. on_card_sent() is called
-(with no arguments) after any successful attach (video/audio capture or
-screenshot), so the window can refresh its "last card" panel.
+this to reflect live status without polling. on_card_sent(note_id) is
+called after any successful attach (video/audio/everything capture or
+screenshot), so the window can refresh its "last card" panel against
+that exact note -- see anki_client.get_last_card_summary's note_id
+parameter for why that matters instead of just re-resolving "most
+recently modified" again from scratch.
+
+Debugging: every capture (a recording, or a screenshot) mints a short
+correlation id (self._corr_id / a local corr_id) at the moment it starts,
+threaded through every log line and into anki_client.py's own stage
+logs, and into on_error's message. Grep wink.log for "[cap-xxxxxxxx]" to
+see one specific capture's whole story -- which stage it was in, in
+order, when something failed -- instead of a single generic "Failed to
+prepare/send capture to Anki" line with no indication of where.
 """
 
 import concurrent.futures
@@ -40,6 +57,7 @@ import os
 import shutil
 import tempfile
 import threading
+import uuid
 
 import obsws_python as obs
 
@@ -49,17 +67,28 @@ import media
 logger = logging.getLogger("wink")
 
 
+def _new_corr_id():
+    return "cap-" + uuid.uuid4().hex[:8]
+
+
 class Recorder:
     def __init__(self, cfg, on_state_change=None, on_card_sent=None, on_error=None, on_capture_state=None):
         self.cfg = cfg
         self.client = None
         self.is_recording = False
-        self.active_mode = None  # "video" or "audio" -- which hotkey started the current recording
+        self.active_mode = None  # "video"/"audio"/"everything" -- which hotkey started the current recording
+        self._corr_id = None  # set at start(), reused through stop() for this same recording
+        # True once a manual screenshot has been taken during the recording
+        # currently in progress -- reset at the start of every new
+        # recording. Checked in stop() so that deliberate screenshot isn't
+        # immediately overwritten by the recording's own auto-extracted
+        # poster/picture once it finishes.
+        self._screenshot_during_recording = False
         self.connected = False
         self.safety_timer = None
         self.lock = threading.Lock()
         self.on_state_change = on_state_change or (lambda state: None)
-        self.on_card_sent = on_card_sent or (lambda: None)
+        self.on_card_sent = on_card_sent or (lambda note_id: None)
         # Called with a short message when a capture reaches Anki-attach
         # time but fails there (most commonly a misconfigured field name) --
         # separate from on_state_change so the window can show it as a
@@ -146,7 +175,9 @@ class Recorder:
                 return
             self.is_recording = True
             self.active_mode = mode
-            logger.info("Recording started (mode=%s)...", mode)
+            self._corr_id = _new_corr_id()
+            self._screenshot_during_recording = False
+            logger.info("[%s] %s capture started.", self._corr_id, mode)
             self.on_state_change("recording")
             self._emit_capture_state(mode, "capturing")
             self.safety_timer = threading.Timer(self.cfg["max_record_seconds"], self._safety_stop)
@@ -171,25 +202,33 @@ class Recorder:
             self.is_recording = False
             active_mode = self.active_mode
             self.active_mode = None
+            corr_id = self._corr_id
+            skip_auto_poster = self._screenshot_during_recording
             if self.safety_timer:
                 self.safety_timer.cancel()
             try:
                 resp = self.client.stop_record()
             except Exception as e:
-                logger.error("Failed to stop OBS recording: %s", e)
+                logger.error("[%s] stage=obs-stop-record failed: %s", corr_id, e)
+                self.on_error(f"Could not stop the OBS recording: {e}")
                 self._emit_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
 
             output_path = getattr(resp, "output_path", None)
-            logger.info("Recording stopped (mode=%s). Output: %s", active_mode, output_path)
+            logger.info("[%s] stage=obs-stop-record done (mode=%s). Output: %s", corr_id, active_mode, output_path)
             if not output_path:
-                logger.error("Unexpected StopRecord response shape, could not find output path: %s", vars(resp))
+                logger.error("[%s] stage=obs-stop-record unexpected response shape, no output path: %s", corr_id, vars(resp))
+                self.on_error("OBS's recording stopped, but returned an unexpected response with no output file path.")
                 self._emit_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
             if not os.path.exists(output_path):
-                logger.error("Could not find the recorded file on disk -- check OBS's recording path/permissions.")
+                logger.error("[%s] stage=obs-stop-record recorded file missing on disk: %s", corr_id, output_path)
+                self.on_error(
+                    f"OBS says it recorded to {output_path}, but that file isn't there -- "
+                    "check OBS's recording path/permissions."
+                )
                 self._emit_capture_state(active_mode, "error")
                 self.on_state_change("idle")
                 return
@@ -209,8 +248,13 @@ class Recorder:
                     # Audio-only: skip the WebM conversion and poster
                     # extraction entirely -- faster, and there's nothing to
                     # attach them to anyway.
-                    audio_path = media.extract_audio(output_path, tmp_dir)
-                    anki_client.send_capture_to_anki(self.cfg, audio_path=audio_path)
+                    logger.info("[%s] stage=media-prep starting (audio-only).", corr_id)
+                    try:
+                        audio_path = media.extract_audio(output_path, tmp_dir)
+                    except Exception as e:
+                        raise RuntimeError(f"Audio extraction failed: {e}") from e
+                    logger.info("[%s] stage=media-prep done.", corr_id)
+                    note_id = anki_client.send_capture_to_anki(self.cfg, audio_path=audio_path, corr_id=corr_id)
                 else:
                     # Covers both "video" and "everything" -- same
                     # pipeline (encode + poster + optional audio), the
@@ -219,6 +263,13 @@ class Recorder:
                     # the 17th frame after the button is pressed (index
                     # 16, 0-indexed) instead of "video"'s longstanding
                     # 10th-frame (index 9) default. See media.extract_thumbnail.
+                    #
+                    # skip_auto_poster (set above, from
+                    # self._screenshot_during_recording) means a manual
+                    # screenshot already set the poster/picture fields
+                    # for this capture -- don't extract or attach a
+                    # competing auto-frame that would just overwrite it
+                    # the moment this recording's own processing finishes.
                     frame_index = 16 if active_mode == "everything" else 9
 
                     # The WebM encode, thumbnail grab, and audio extraction
@@ -232,35 +283,59 @@ class Recorder:
                     # slowest of the three (almost always the video encode)
                     # instead of the sum of all three.
                     want_audio = bool((self.cfg.get("anki_audio_field") or "").strip())
+                    logger.info(
+                        "[%s] stage=media-prep starting (video encode%s%s).", corr_id,
+                        "" if skip_auto_poster else " + poster (frame %d)" % frame_index,
+                        " + audio" if want_audio else "",
+                    )
                     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
                         video_future = executor.submit(media.prepare_for_anki, output_path, tmp_dir)
-                        thumb_future = executor.submit(media.extract_thumbnail, output_path, tmp_dir, frame_index)
+                        thumb_future = (
+                            None if skip_auto_poster
+                            else executor.submit(media.extract_thumbnail, output_path, tmp_dir, frame_index)
+                        )
                         audio_future = (
                             executor.submit(media.extract_audio, output_path, tmp_dir) if want_audio else None
                         )
 
-                        # .result() re-raises any exception from the worker
-                        # thread here on the main thread, so the existing
-                        # try/except below still catches encode/extraction
-                        # failures exactly as before.
-                        send_path = video_future.result()
-                        thumb_path = thumb_future.result()
-                        audio_path = audio_future.result() if audio_future else None
+                        # Each .result() is wrapped individually so a
+                        # failure names exactly which stage it came from,
+                        # rather than one generic "something in the
+                        # pipeline failed" message.
+                        try:
+                            send_path = video_future.result()
+                        except Exception as e:
+                            raise RuntimeError(f"Video encode failed: {e}") from e
+                        thumb_path = thumb_future.result() if thumb_future else None  # never raises -- see extract_thumbnail
+                        if audio_future:
+                            try:
+                                audio_path = audio_future.result()
+                            except Exception as e:
+                                raise RuntimeError(f"Audio extraction failed: {e}") from e
+                        else:
+                            audio_path = None
+                    logger.info("[%s] stage=media-prep done.", corr_id)
+
+                    if skip_auto_poster:
+                        logger.info(
+                            "[%s] Skipping auto-poster: a screenshot was taken during this recording and "
+                            "already set the poster/picture fields.", corr_id,
+                        )
 
                     # Cheap (a file copy + a Pillow composite) compared to
                     # the ffmpeg calls above, so not worth parallelizing --
                     # this just needs thumb_path to already exist.
                     poster_path = media.make_poster_copy(thumb_path, tmp_dir) if thumb_path else None
 
-                    anki_client.send_capture_to_anki(
+                    note_id = anki_client.send_capture_to_anki(
                         self.cfg, video_path=send_path, thumb_path=thumb_path,
-                        poster_path=poster_path, audio_path=audio_path,
+                        poster_path=poster_path, audio_path=audio_path, corr_id=corr_id,
                     )
-                self.on_card_sent()
+                self.on_card_sent(note_id)
                 self._emit_capture_state(active_mode, "success")
             except Exception as e:
-                logger.error("Failed to prepare/send capture to Anki: %s", e)
-                logger.error("(temp files, if any, left at %s in case you want to inspect them)", tmp_dir)
+                logger.error("[%s] Capture failed: %s", corr_id, e)
+                logger.error("[%s] (temp files, if any, left at %s in case you want to inspect them)", corr_id, tmp_dir)
                 self.on_error(str(e))
                 self._emit_capture_state(active_mode, "error")
                 self.on_state_change("idle")
@@ -290,15 +365,22 @@ class Recorder:
         would just be a flash on screen rather than something a person
         actually perceives. The screenshot dot's "capturing" animation
         (still playing, mid-idle-loop by this point) just continues
-        uninterrupted until success/error replaces it."""
+        uninterrupted until success/error replaces it.
+
+        If a video/everything recording is in progress when this
+        succeeds, marks self._screenshot_during_recording so that
+        recording's own stop() skips its auto-poster extraction instead
+        of overwriting what this screenshot just set (see stop())."""
+        corr_id = _new_corr_id()
         if not self.connected or self.client is None:
-            logger.warning("Screenshot hotkey pressed, but not connected to OBS.")
+            logger.warning("[%s] Screenshot hotkey pressed, but not connected to OBS.", corr_id)
             self.on_capture_state("screenshot", "error")
             return
 
         self.on_capture_state("screenshot", "capturing")
 
         try:
+            logger.info("[%s] stage=obs-screenshot-request starting.", corr_id)
             scene_resp = self.client.send("GetCurrentProgramScene", raw=True)
             scene_name = scene_resp.get("currentProgramSceneName")
             if not scene_name:
@@ -312,9 +394,10 @@ class Recorder:
             data_url = shot_resp.get("imageData")
             if not data_url:
                 raise RuntimeError(f"Unexpected GetSourceScreenshot response: {shot_resp}")
+            logger.info("[%s] stage=obs-screenshot-request done.", corr_id)
         except Exception as e:
-            logger.error("Failed to grab screenshot from OBS: %s", e)
-            self.on_error(str(e))
+            logger.error("[%s] stage=obs-screenshot-request failed: %s", corr_id, e)
+            self.on_error(f"Failed to grab screenshot from OBS: {e}")
             self.on_capture_state("screenshot", "error")
             return
 
@@ -322,11 +405,24 @@ class Recorder:
         try:
             plain_path = media.save_screenshot_data_url(data_url, tmp_dir)
             poster_path = media.make_poster_copy(plain_path, tmp_dir)
-            anki_client.send_screenshot_as_poster(self.cfg, plain_path=plain_path, poster_path=poster_path)
-            self.on_card_sent()
+            note_id = anki_client.send_screenshot_as_poster(
+                self.cfg, plain_path=plain_path, poster_path=poster_path, corr_id=corr_id
+            )
+            # Only mark "screenshot during recording" on success -- a
+            # failed screenshot didn't actually change the poster/picture
+            # fields, so the recording's own auto-poster should still be
+            # allowed to try (see stop()'s skip_auto_poster).
+            with self.lock:
+                if self.is_recording:
+                    self._screenshot_during_recording = True
+                    logger.info(
+                        "[%s] Screenshot landed mid-recording (%s) -- its auto-poster will be skipped on stop().",
+                        corr_id, self.active_mode,
+                    )
+            self.on_card_sent(note_id)
             self.on_capture_state("screenshot", "success")
         except Exception as e:
-            logger.error("Failed to save/send screenshot: %s", e)
+            logger.error("[%s] Screenshot capture failed: %s", corr_id, e)
             self.on_error(str(e))
             self.on_capture_state("screenshot", "error")
         finally:

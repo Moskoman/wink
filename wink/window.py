@@ -582,14 +582,20 @@ class WinkWindow:
     def request_quit(self):
         self._queue.put(("quit", None))
 
-    def refresh_last_card(self, cfg):
-        """Fetches the most-recently-modified note's summary (including
-        its poster image) from Anki in a background thread -- AnkiConnect
-        is a network call, never do this on the Tk thread -- and pushes
-        the result once done."""
+    def refresh_last_card(self, cfg, note_id=None):
+        """Fetches a note's summary (including its poster image) from
+        Anki in a background thread -- AnkiConnect is a network call,
+        never do this on the Tk thread -- and pushes the result once
+        done. If note_id is given, fetches that SPECIFIC note (passed by
+        wink.py's on_card_sent wiring right after a capture, since
+        obs_client.py already knows exactly which note it just wrote to)
+        rather than independently re-resolving "most recently modified" --
+        see anki_client.get_last_card_summary's docstring for the race
+        this closes. The manual refresh icon (see _build_last_card_panel)
+        calls this with no note_id, which is the right behavior there."""
         def worker():
             try:
-                info = anki_client.get_last_card_summary(cfg)
+                info = anki_client.get_last_card_summary(cfg, note_id=note_id)
             except Exception as e:
                 logger.warning("Could not refresh last-card info: %s", e)
                 info = None

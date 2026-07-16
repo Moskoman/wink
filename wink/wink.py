@@ -129,7 +129,7 @@ def main():
     recorder = Recorder(
         cfg,
         on_state_change=window.push_state,
-        on_card_sent=lambda: window.refresh_last_card(recorder.cfg),
+        on_card_sent=lambda note_id: window.refresh_last_card(recorder.cfg, note_id=note_id),
         on_error=window.push_error,
         on_capture_state=window.push_capture_state,
     )
