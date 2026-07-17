@@ -29,9 +29,10 @@ except ImportError:
     from ui.design_tokens import COLORS, RADII, SHADOWS, SPACING, TYPE
 
 from ui import theme
+from ui.animations import PulseDot
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -127,9 +128,10 @@ class HotkeyButton(QPushButton):
 
 
 class _MonitorCard(QWidget):
-    """One clickable card, shown centered on one monitor by
-    MonitorPicker. Child window of the (application-modal) settings
-    window so it still receives input while the modal is up."""
+    """Full-screen dark scrim over one monitor with a pulsing card
+    centered on top. Clicking the card picks that monitor; Esc cancels.
+    Child window of the (application-modal) settings window so it still
+    receives input while the modal is up."""
 
     def __init__(self, index: int, screen, on_pick, owner: QWidget):
         super().__init__(owner)
@@ -138,24 +140,35 @@ class _MonitorCard(QWidget):
         self._on_pick = on_pick
         self._index = index
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setAlignment(Qt.AlignCenter)
+
         card = QFrame(objectName="monitorCard")
         card.setCursor(Qt.PointingHandCursor)
+        card.mousePressEvent = (
+            lambda e: self._on_pick(self._index) if e.button() == Qt.LeftButton else None
+        )
         c = QVBoxLayout(card)
-        c.setContentsMargins(SPACING.space_5, SPACING.space_5, SPACING.space_5, SPACING.space_5)
-        c.setSpacing(SPACING.space_1)
-        title = QLabel(f"Monitor {index + 1}", objectName="monitorTitle")
+        c.setContentsMargins(SPACING.space_6, SPACING.space_5, SPACING.space_6, SPACING.space_5)
+        c.setSpacing(SPACING.space_2)
+
+        # The house pulse -- same animation as the status circle.
+        dot_row = QHBoxLayout()
+        dot_row.addStretch(1)
+        dot_row.addWidget(PulseDot(color=COLORS.accent, dot_radius=8, max_scale=2.4,
+                                   ring_opacity=0.55, soft_edges=True, pulsing=True))
+        dot_row.addStretch(1)
+        c.addLayout(dot_row)
+
+        title = QLabel("Capture this monitor.", objectName="monitorTitle")
         title.setAlignment(Qt.AlignCenter)
-        size = screen.size()
-        res = QLabel(f"{size.width()} × {size.height()}", objectName="monitorRes")
-        res.setAlignment(Qt.AlignCenter)
-        hint = QLabel("Click to capture this monitor", objectName="monitorHint")
-        hint.setAlignment(Qt.AlignCenter)
+        sub = QLabel("Esc to cancel", objectName="monitorHint")
+        sub.setAlignment(Qt.AlignCenter)
         c.addWidget(title)
-        c.addWidget(res)
-        c.addWidget(hint)
-        lay.addWidget(card)
+        c.addWidget(sub)
+        outer.addWidget(card)
+
         self.setStyleSheet(f"""
             QFrame#monitorCard {{
                 background: {COLORS.bg_surface};
@@ -167,21 +180,17 @@ class _MonitorCard(QWidget):
             QLabel#monitorTitle {{
                 font-size: {TYPE.size_title}pt; font-weight: {TYPE.weight_semibold};
             }}
-            QLabel#monitorRes {{
-                font-size: {TYPE.size_body}pt; color: {COLORS.text_secondary};
-            }}
             QLabel#monitorHint {{
                 font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary};
             }}
         """)
-        self.adjustSize()
-        geo = screen.geometry()
-        self.move(geo.center().x() - self.width() // 2,
-                  geo.center().y() - self.height() // 2)
+        self.setGeometry(screen.geometry())  # cover the whole monitor
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._on_pick(self._index)
+    def paintEvent(self, event):
+        # The scrim: translucent black over the entire monitor, card on
+        # top (the card is a child widget, so it paints after this).
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(COLORS.scrim))
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
@@ -201,6 +210,9 @@ class MonitorPicker:
         ]
         for card in self._cards:
             card.show()
+        if self._cards:
+            self._cards[0].activateWindow()
+            self._cards[0].setFocus()
 
     def _pick(self, index):
         for card in self._cards:
