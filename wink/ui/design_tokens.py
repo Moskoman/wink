@@ -5,7 +5,7 @@ Single source of truth for every color, type size, spacing value, corner
 radius, shadow, and animation duration used anywhere under wink/ui/.
 Nothing else in this package should write a raw hex color or a bare
 pixel number directly -- it should reference a constant from here, so
-that changing "the app's teal" or "the card corner radius" is a one-line
+that changing a surface tone or the card corner radius is a one-line
 edit instead of a grep-and-replace across a dozen widget files. This is
 the concrete deliverable for the UI overhaul's Phase 0.
 
@@ -16,64 +16,75 @@ string into a QColor, a Shadow into a QGraphicsDropShadowEffect, an
 easing-curve name into a QEasingCurve) belong in a later theme.py that
 imports from here, not the other way around.
 
-FIRST-PASS DRAFT: every value below is my best read of the mockup
-screenshots (main window's 3 states, Settings' Hotkeys panel, and the
-Capture HUD), not measured against the real design file. Treat this as
-a starting point to correct against exact values (hex codes, exact
-point sizes, exact corner radii) once you have them, not as final.
-Everything here is named/grouped so a correction is a single constant
-change, not a hunt through the file.
+DESIGN DIRECTION (v2, from the second mockup + brand sheet): fully
+MONOCHROME. No teal, no colored status dots -- the entire palette is a
+neutral grayscale ramp with pure white as the single accent (the Save
+button, the checkmark badge, the logo, the active-state dot). State is
+communicated through text, layout, and motion rather than hue. The two
+deliberate chromatic exceptions below (pending amber, error red) are
+flagged inline -- confirm or strip them.
 
-Palette notes (see the "What are our possibilities" conversation this
-overhaul grew out of): this is a deliberately fresh palette, not a port
-of the old Tkinter dark theme's meanings (window.py's STATUS_COLOR had
-teal=idle/red=recording/amber=processing -- this mockup reads as
-green=ready/cyan=recording instead, confirmed as an intentional break
-from the old meanings, not an oversight).
+Brand: the corner-bracket logo lives at wink/ui/assets/logo.svg (see
+LOGO_SVG below); typeface is Inter (Regular/Medium/SemiBold/Bold per
+the brand sheet), with Segoe UI as the fallback until Inter is bundled
+-- see the note on _Typography.family.
+
+Values are read off the mockup by eye, not color-picked from a design
+file -- treat any individual hex as correctable, the structure as
+stable.
 """
 
 from dataclasses import dataclass
 
 
 # ---------------------------------------------------------------------------
-# Colors
+# Colors -- a single neutral ramp, darkest to lightest, plus white accent
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class _Colors:
     # -- surfaces (darkest to lightest) --
-    bg_app: str = "#0b0d10"            # window/HUD background -- near-black, not pure black
-                                         # (pure #000000 reads harsh next to a bright teal accent)
-    bg_surface: str = "#15181d"        # cards, list rows, the settings content pane
-    bg_surface_raised: str = "#1c2027"  # hover/active state of a surface; nested panels
-    bg_input: str = "#1a1e24"          # text entries, buttons at rest
-    bg_titlebar: str = "#0e1013"       # custom title bar -- a touch darker than bg_app
+    bg_app: str = "#121212"            # window/HUD background -- near-black, not pure #000
+                                         # (the logo tile is pure black; the app sits a step
+                                         # above it so the brand mark still reads darkest)
+    bg_surface: str = "#1c1c1c"        # cards, list rows, HUD pills, settings content pane
+    bg_surface_raised: str = "#242424"  # hover/active state of a surface; active nav item
+    bg_input: str = "#1e1e1e"          # text entries, hotkey chips, buttons at rest
+    bg_titlebar: str = "#121212"       # same as bg_app in this design -- the title bar is
+                                         # separated by its bottom border, not by tone
 
     # -- borders / separators --
-    border: str = "#262b32"            # hairline dividers/card borders -- a whisper, not a line
-    border_strong: str = "#343a42"     # focus rings, active tab underline, input focus state
+    border: str = "#2d2d2d"            # hairline dividers/card borders -- matches the
+                                         # stroke on the logo tile in logo.svg exactly
+    border_strong: str = "#3d3d3d"     # focus rings, input focus state
 
     # -- text --
-    text_primary: str = "#f0f2f4"
-    text_secondary: str = "#9aa1ab"
-    text_tertiary: str = "#666d78"     # timestamps, disabled labels, placeholder text
+    text_primary: str = "#f5f5f5"
+    text_secondary: str = "#a1a1a1"    # "Listening for shortcuts", nav labels, subtitles
+    text_tertiary: str = "#6e6e6e"     # timestamps ("10s ago"), disabled, placeholders
 
-    # -- brand / interactive accent --
-    accent: str = "#2dd4bf"            # primary teal -- buttons, active nav rail, links,
-                                         # title bar underline, focused input border
-    accent_hover: str = "#4ee2cf"
-    accent_pressed: str = "#22b8a5"
-    accent_text_on: str = "#062420"    # text/icon color drawn ON TOP of a solid accent fill
-                                         # (e.g. the Save button's label) -- needs to be dark
-                                         # for contrast against the bright teal, not white
+    # -- accent: pure white. The single "loudest" color in the UI --
+    # solid-white fills (Save button, checkmark circle, active status
+    # dot) with near-black content on top. Interactive fades step DOWN
+    # the ramp since there's nowhere brighter than white to go.
+    accent: str = "#ffffff"
+    accent_hover: str = "#e8e8e8"
+    accent_pressed: str = "#d4d4d4"
+    accent_text_on: str = "#121212"    # text/icons drawn ON a white fill
 
-    # -- status (deliberately distinct from the interactive accent above,
-    # so "this is clickable" and "this is a status indicator" never look
-    # identical even though both use saturated colors) --
-    status_ready: str = "#4ade80"      # green dot -- "Ready when you are"
-    status_recording: str = "#38bdf8"  # cyan-blue dot + timer -- "Recording video..."
-    status_pending: str = "#fbbf24"    # amber -- pending re-insertion indicator (Phase 1 TBD)
-    status_error: str = "#f87171"      # red -- failures, destructive actions
+    # -- status: monochrome, per the v2 direction. Ready and Recording
+    # are both white dots in the mockup -- differentiated by the label
+    # text and (in Phase 4) a pulse animation on the recording dot,
+    # not by hue.
+    status_ready: str = "#ffffff"
+    status_recording: str = "#ffffff"
+    # CHROMATIC EXCEPTIONS -- not present anywhere in the v2 mockup,
+    # kept only because these states exist in the app and pure
+    # monochrome gives a failure nothing to stand out with. Muted,
+    # desaturated tones so they whisper rather than clash. CONFIRM or
+    # strip these once the pending-queue/error designs exist (Phase 1).
+    status_pending: str = "#d4b46a"    # pending re-insertion indicator (placement TBD)
+    status_error: str = "#d47a7a"      # failures, destructive actions
 
     # -- overlay scrim (e.g. a modal backdrop, if we add one later) --
     scrim: str = "#00000099"           # ~60% black
@@ -83,18 +94,28 @@ COLORS = _Colors()
 
 
 # ---------------------------------------------------------------------------
-# Typography
+# Typography -- Inter, per the brand sheet
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class _Typography:
-    family: str = "Segoe UI"           # matches the mockup's look and is Windows-native,
-                                         # same reasoning window.py already used
-    family_mono: str = "Cascadia Mono"  # for the recording timer ("00:12.4") specifically --
-                                         # a proportional font makes tick-by-tick digit widths
-                                         # jitter; a monospace digit grid holds steady. Falls
-                                         # back to Consolas if Cascadia Mono isn't installed
-                                         # (both ship with modern Windows).
+    family: str = "Inter"              # brand typeface (brand sheet: Regular/Medium/
+                                         # SemiBold/Bold). NOT installed on Windows by
+                                         # default -- theme.py must load bundled TTFs via
+                                         # QFontDatabase.addApplicationFont() at startup
+                                         # (Inter is OFL-licensed, bundling is fine; put the
+                                         # .ttf files in wink/ui/assets/fonts/). Until then,
+                                         # family_fallback below is what users actually see.
+    family_fallback: str = "Segoe UI"  # Windows-native stand-in if Inter fails to load --
+                                         # similar enough metrics that layouts won't break.
+    family_mono: str = "Cascadia Mono"  # fallback for the recording timer ONLY if tabular
+                                         # figures don't work out: the mockup's timer is
+                                         # clearly Inter, which has proper tabular numerals
+                                         # -- theme.py should enable them via the "tnum"
+                                         # OpenType feature (QFont.setFeatures, Qt >= 6.7)
+                                         # so tick-by-tick digit widths don't jitter. Only
+                                         # if that path fails does a monospace font make
+                                         # sense here.
 
     # Point sizes -- named by role, not by pixel value, so "make all body
     # text bigger" is one edit instead of chasing every literal number.
@@ -105,10 +126,10 @@ class _Typography:
     size_body: int = 13                # card titles, list item primary text, buttons
     size_caption: int = 11             # timestamps, secondary metadata lines, hints
 
-    weight_regular: int = 400
-    weight_medium: int = 500
-    weight_semibold: int = 600
-    weight_bold: int = 700
+    weight_regular: int = 400          # brand sheet: Regular
+    weight_medium: int = 500           # brand sheet: Medium
+    weight_semibold: int = 600         # brand sheet: SemiBold
+    weight_bold: int = 700             # brand sheet: Bold
 
     # Letter-spacing for the uppercase eyebrow labels (size_section) --
     # applied in points, since Qt's QFont.setLetterSpacing takes an
@@ -144,7 +165,7 @@ SPACING = _Spacing()
 class _Radii:
     sm: int = 6      # buttons, hotkey-combo chips, small controls
     md: int = 12      # cards, list rows, the Settings content pane
-    lg: int = 16      # dialogs, the floating Capture HUD
+    lg: int = 16      # dialogs, the floating Capture HUD pills
     full: int = 999   # status dots, circular thumbnail crops, the checkmark badge
 
 
@@ -191,7 +212,7 @@ SHADOWS = _Shadows()
 
 @dataclass(frozen=True)
 class _Motion:
-    duration_fast: int = 120    # hover/press feedback, tester-dot-style micro-interactions
+    duration_fast: int = 120    # hover/press feedback, micro-interactions
     duration_base: int = 200    # most state transitions (Ready -> Recording, tab switches)
     duration_slow: int = 320    # Capture HUD state changes, panel/dialog entrances
 
@@ -204,6 +225,17 @@ MOTION = _Motion()
 
 
 # ---------------------------------------------------------------------------
+# Brand assets
+# ---------------------------------------------------------------------------
+
+# Corner-bracket logo mark, white on transparent (the tile version with
+# the black rounded square + border lives in the same file). Paths are
+# relative to this package (wink/ui/) -- resolve via
+# Path(__file__).parent / LOGO_SVG at load time, never via cwd.
+LOGO_SVG = "assets/logo.svg"
+
+
+# ---------------------------------------------------------------------------
 # Icons
 #
 # Not a token category with values of its own -- this just records the
@@ -211,12 +243,13 @@ MOTION = _Motion()
 # ISC-licensed (permissive, no attribution required in-UI), MIT-alike in
 # practice. ~1600 outline SVG icons on a consistent 24x24 grid, which
 # matches the mockup's icon style (settings gear, refresh arrows, help
-# circle, external-link arrow, checkmark circle, info circle, chevrons)
-# closely enough to use directly rather than commissioning custom icons.
-# `python-lucide` (PyPI) serves any icon as an SVG string with no JS
-# involved, which QSvgRenderer can rasterize straight into a QIcon/QPixmap
-# at whatever size a given widget needs -- see that package for the
-# actual loading code once Phase 1 starts building real widgets.
+# circle, external-link arrow, checkmark circle, info circle, target/
+# crosshair, clock) closely enough to use directly rather than
+# commissioning custom icons -- and in a monochrome UI they can all be
+# tinted with the text colors above, no special handling. `python-lucide`
+# (PyPI) serves any icon as an SVG string with no JS involved, which
+# QSvgRenderer can rasterize straight into a QIcon/QPixmap at whatever
+# size a given widget needs.
 # ---------------------------------------------------------------------------
 
 ICON_SET = "lucide"
