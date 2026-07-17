@@ -29,10 +29,11 @@ pattern with the plumbing handled by Qt itself.
 State flow (mirrors the Recorder's own state machine plus the Saved
 confirmation the mockup adds):
 
-    idle       -> Ready page ("Ready when you are", target card,
-                  recent activity)
-    recording  -> Recording page (live timer, waveform, release hint)
-    processing -> Recording page frozen, status "Processing..."
+    idle       -> "Ready whenever you are  (;" header, card + activity
+    recording  -> ONLY the header changes (ref image 2): red dot,
+                  "Recording...", mini waveform + HH:MM:SS strip; the
+                  Last Edited Card / Recent Activity sections stay put
+    processing -> strip freezes, status "Processing..."
     idle after processing -> Saved page (big checkmark, "Video saved!
                   Added to <word>") for 3s, then back to Ready. An idle
                   that DIDN'T follow processing (e.g. a cancelled or
@@ -89,12 +90,12 @@ ASSETS_DIR = os.path.dirname(os.path.abspath(__file__))
 SHADOW_MARGIN = SHADOWS.floating.blur_radius + SHADOWS.floating.y_offset
 
 STATUS_TEXT = {
-    "idle": "Ready when you are",
+    "idle": "Ready whenever you are  (;",
     "recording": "Recording video...",
     "processing": "Processing...",
 }
 SUBTITLE_TEXT = {
-    "idle": "Listening for shortcuts",
+    "idle": "",
     "recording": "",  # the release hint lives on the recording page itself
     "processing": "Almost there",
 }
@@ -234,13 +235,12 @@ class MainWindow(QWidget):
         body.addWidget(self._build_status_header())
         body.addWidget(self._divider())
 
-        # Middle zone: Ready shows target+activity; Recording shows the
-        # timer page; Saved shows the confirmation card (activity stays
-        # visible below it, like the mockup).
+        # Middle zone: Ready shows card+activity (and stays put while
+        # recording -- only the header strip changes); Saved swaps in
+        # the confirmation card.
         self._stack = QStackedWidget()
-        self._stack.addWidget(self._build_ready_page())     # 0
-        self._stack.addWidget(self._build_recording_page())  # 1
-        self._stack.addWidget(self._build_saved_page())      # 2
+        self._stack.addWidget(self._build_ready_page())  # 0
+        self._stack.addWidget(self._build_saved_page())  # 1
         body.addWidget(self._stack, stretch=1)
 
         body.addWidget(self._build_footer())
@@ -282,15 +282,31 @@ class MainWindow(QWidget):
         lay.setSpacing(SPACING.space_3)
         self._dot = PulseDot(color=COLORS.status_ready, dot_radius=8, max_scale=2.4,
                              ring_opacity=0.28, soft_edges=True,
-                             period_ms=MOTION.duration_slow * 5, pulsing=False)
+                             period_ms=MOTION.duration_slow * 5, pulsing=True)
         lay.addWidget(self._dot)
         col = QVBoxLayout()
         col.setSpacing(2)
         self._status_label = TypingLabel(STATUS_TEXT["idle"])
         self._status_label.setObjectName("statusTitle")
         self._subtitle = QLabel(SUBTITLE_TEXT["idle"], objectName="statusSubtitle")
+        self._subtitle.setVisible(bool(SUBTITLE_TEXT["idle"]))
         col.addWidget(self._status_label)
         col.addWidget(self._subtitle)
+        # Recording strip (ref image 2): a tiny waveform + timer tucked
+        # under the title. Recording changes ONLY this title section --
+        # Last Edited Card and Recent Activity stay right where they are.
+        self._rec_strip = QFrame(objectName="recStrip")
+        strip = QHBoxLayout(self._rec_strip)
+        strip.setContentsMargins(0, 2, 0, 0)
+        strip.setSpacing(SPACING.space_2)
+        self._mini_wave = WaveformBars(bar_count=14, tick_ms=70)
+        self._mini_wave.setFixedSize(96, 14)
+        strip.addWidget(self._mini_wave)
+        self._timer_label = QLabel("00:00:00", objectName="miniTimer")
+        strip.addWidget(self._timer_label)
+        strip.addStretch(1)
+        self._rec_strip.setVisible(False)
+        col.addWidget(self._rec_strip)
         lay.addLayout(col)
         lay.addStretch(1)
         return box
@@ -309,7 +325,7 @@ class MainWindow(QWidget):
         t_ic = QLabel()
         t_ic.setPixmap(icons.pixmap("target", 15, COLORS.text_secondary))
         head.addWidget(t_ic)
-        head.addWidget(QLabel("Current Target", objectName="sectionTitle"))
+        head.addWidget(QLabel("Last Edited Card", objectName="sectionTitle"))
         head.addStretch(1)
         b_open = QPushButton(objectName="iconBtn")
         b_open.setIcon(icons.icon("external_link", 15, COLORS.text_secondary))
@@ -359,22 +375,6 @@ class MainWindow(QWidget):
         self._activity_box = QVBoxLayout()
         self._activity_box.setSpacing(SPACING.space_2)
         lay.addLayout(self._activity_box)
-        lay.addStretch(1)
-        return page
-
-    # -- Recording page ---------------------------------------------------------
-
-    def _build_recording_page(self) -> QWidget:
-        page = QFrame(objectName="page")
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(SPACING.space_5, SPACING.space_5, SPACING.space_5, SPACING.space_5)
-        lay.setSpacing(SPACING.space_4)
-        self._timer_label = QLabel("00:00.0", objectName="timerLabel")
-        lay.addWidget(self._timer_label)
-        self._wave = WaveformBars()
-        lay.addWidget(self._wave)
-        self._release_hint = QLabel("", objectName="releaseHint")
-        lay.addWidget(self._release_hint)
         lay.addStretch(1)
         return page
 
@@ -447,28 +447,22 @@ class MainWindow(QWidget):
         prev, self._state = self._state, state
         if state == "recording":
             self._saved_timer.stop()
-            self._dot.start()
             self._dot.transition_color(STATE_COLOR["recording"])
-            noun = CAPTURE_NOUN.get(self._last_capture_type, "Video")
-            self._status_label.set_text_animated(f"Recording {noun.lower()}...")
-            self._subtitle.setText("")
-            hk = self.cfg.get(f"hotkey_{self._last_capture_type}") if hasattr(self.cfg, "get") else None
-            self._release_hint.setText(
-                f"Release {_hotkey_text(hk)} to save" if hk else "Release the shortcut to save"
-            )
+            self._status_label.set_text_animated("Recording...")
+            self._set_subtitle("")
             self._rec_started = time.monotonic()
-            self._timer_label.setText("00:00.0")
+            self._timer_label.setText("00:00:00")
             self._rec_timer.start()
-            self._wave.reset()
-            self._wave.start()
-            self._stack.setCurrentIndex(1)
+            self._mini_wave.reset()
+            self._mini_wave.start()
+            self._rec_strip.setVisible(True)
+            self._stack.setCurrentIndex(0)
         elif state == "processing":
-            self._dot.start()
             self._dot.transition_color(STATE_COLOR["processing"])
             self._status_label.set_text_animated("Processing...")
-            self._subtitle.setText("Almost there")
+            self._set_subtitle("Almost there")
             self._rec_timer.stop()
-            self._wave.stop()
+            self._mini_wave.stop()
         elif state == "idle":
             if prev == "processing":
                 self._enter_saved()
@@ -476,44 +470,49 @@ class MainWindow(QWidget):
                 self._enter_idle()
 
     def _enter_idle(self, initial: bool = False):
-        self._dot.stop()
         self._dot.transition_color(COLORS.status_ready)
         if initial:
             self._status_label.set_text_instant(STATUS_TEXT["idle"])
         else:
             self._status_label.set_text_animated(STATUS_TEXT["idle"])
-        self._subtitle.setText(SUBTITLE_TEXT["idle"])
+        self._set_subtitle(SUBTITLE_TEXT["idle"])
         self._rec_timer.stop()
-        self._wave.reset()
+        self._mini_wave.reset()
+        self._rec_strip.setVisible(False)
         self._stack.setCurrentIndex(0)
 
     def _enter_saved(self):
         noun = CAPTURE_NOUN.get(self._last_capture_type, "Capture")
-        self._dot.stop()
         self._dot.transition_color(SUCCESS_COLOR)
         self._status_label.set_text_animated("Winked successfully")
-        self._subtitle.setText("")
+        self._set_subtitle("")
+        self._rec_timer.stop()
+        self._mini_wave.reset()
+        self._rec_strip.setVisible(False)
         self._saved_title.setText(f"{noun} saved!")
         word = self._saved_word or "your card"
         self._saved_sub.setText(f'Added to “{word}”')
         self._add_activity(f'{noun} added to “{word}”')
-        self._stack.setCurrentIndex(2)
+        self._stack.setCurrentIndex(1)
         self._saved_timer.start(SAVED_PAGE_MS)
 
     def _leave_saved_page(self):
         if self._state == "idle":
             self._enter_idle()
 
+    def _set_subtitle(self, text: str):
+        self._subtitle.setText(text)
+        self._subtitle.setVisible(bool(text))
+
     def _tick_recording(self):
-        el = time.monotonic() - self._rec_started
-        self._timer_label.setText(f"{int(el // 60):02d}:{int(el % 60):02d}.{int(el * 10) % 10}")
+        el = int(time.monotonic() - self._rec_started)
+        self._timer_label.setText(f"{el // 3600:02d}:{el % 3600 // 60:02d}:{el % 60:02d}")
 
     def _on_error(self, message: str):
         logger.info("UI error banner: %s", message)
-        self._dot.stop()
         self._dot.transition_color(ERROR_COLOR)
         self._status_label.set_text_animated("Error")
-        self._subtitle.setText((message or "")[:80])
+        self._set_subtitle((message or "")[:80])
         self._error_timer.start(ERROR_DISPLAY_MS)
 
     def _clear_error(self):
@@ -694,10 +693,8 @@ class MainWindow(QWidget):
                 font-size: {T.size_caption}pt; font-weight: {T.weight_medium};
                 color: {C.text_secondary};
             }}
-            QLabel#timerLabel {{
-                font-size: {T.size_display}pt; font-weight: {T.weight_bold};
-            }}
-            QLabel#releaseHint {{ font-size: {T.size_body}pt; color: {C.text_secondary}; }}
+            QFrame#recStrip {{ background: transparent; border: none; }}
+            QLabel#miniTimer {{ font-size: {T.size_caption}pt; color: {C.text_secondary}; }}
             QLabel#savedTitle {{ font-size: {T.size_title}pt; font-weight: {T.weight_semibold}; }}
             QLabel#savedSub {{ font-size: {T.size_body}pt; color: {C.text_secondary}; }}
             QFrame#card {{
