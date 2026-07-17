@@ -9,6 +9,17 @@
     // means two sets of global hotkeys fighting each other) -- fine to
     // ignore if you're just iterating on window/dialog visuals.
     //
+    // "python" is pinned to the project's own .venv rather than left to
+    // whatever VS Code's Python extension has auto-selected -- on a
+    // machine with multiple Python installs (e.g. a uv-managed one
+    // alongside py/python from python.org), that auto-selection can
+    // silently pick an interpreter with none of Wink's dependencies
+    // installed, which looks like a broken launch config when it's
+    // actually just a mismatched interpreter. Run:
+    //   python -m venv .venv
+    //   .venv\Scripts\python.exe -m pip install -r wink\requirements.txt -r wink\requirements-dev.txt
+    // once, from the repo root, to create it.
+    //
     // Requires the Python extension's debugpy debugger (ms-python.debugpy,
     // bundled with ms-python.python) -- if your VS Code is on an older
     // extension version that only has the "python" debug type, change
@@ -19,6 +30,7 @@
             "name": "Wink (dev)",
             "type": "debugpy",
             "request": "launch",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "program": "${workspaceFolder}/wink/wink.py",
             "cwd": "${workspaceFolder}/wink",
             "env": {
