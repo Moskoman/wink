@@ -13,11 +13,16 @@ screen hand-rolling its own animation setup):
                   cycling for the "Winking (;" active-state concept.
   TypingLabel  -- QLabel that erases and types its text character by
                   character, like an input field being edited.
+  BreathingGlow -- an organic, never-looping white glow around any
+                  widget: radius/opacity/offset/timing all re-randomized
+                  every breath so it feels alive, not mechanical.
 """
 
-from PySide6.QtCore import QPointF, QRectF, QTimer, QVariantAnimation, Qt
+import random
+
+from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, QVariantAnimation, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QRadialGradient
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QGraphicsDropShadowEffect, QLabel, QWidget
 
 try:
     from ui.design_tokens import COLORS, MOTION
@@ -387,3 +392,102 @@ class WaveformBars(QWidget):
             y = (h - bh) / 2
             p.setBrush(self._color if i < bright_until else self._dim_color)
             p.drawRoundedRect(QRectF(x, y, bar_w, bh), bar_w / 2, bar_w / 2)
+
+
+class BreathingGlow(QObject):
+    """A soft glow around any widget that breathes ORGANICALLY -- never
+    the same shape, brightness, or timing twice.
+
+    Wraps a QGraphicsDropShadowEffect (offset 0 = a glow, not a drop
+    shadow) on the target widget, and drives it one breath at a time:
+    each breath eases from the current state to a freshly RANDOMIZED
+    target (blur radius, color alpha, and a small x/y offset drift that
+    subtly reshapes the halo), over a RANDOMIZED duration. When a breath
+    finishes, the next one picks new random targets -- so it wanders
+    instead of looping, the way real breathing never repeats exactly.
+
+    Breaths loosely alternate "out" (bigger, brighter) and "in" (smaller,
+    dimmer), but every magnitude and duration is jittered, so even the
+    alternation doesn't read as a metronome. This is the house glow;
+    reuse it anywhere a live element needs to feel awake (see the
+    monitor picker card).
+
+    strength scales the whole thing up/down (radius and alpha) without
+    touching the organic behavior -- 1.0 is the default, higher = louder.
+    """
+
+    def __init__(
+        self,
+        widget: QWidget,
+        color: str = "#ffffff",
+        strength: float = 1.0,
+        parent: QObject | None = None,
+    ):
+        super().__init__(parent or widget)
+        self._rand = random.Random()
+        self._base = QColor(color)
+
+        self._min_r = 30 * strength
+        self._max_r = 110 * strength
+        self._min_a = int(min(255, 150 * strength))
+        self._max_a = int(min(255, 255 * strength))
+
+        self._effect = QGraphicsDropShadowEffect(widget)
+        self._effect.setOffset(0, 0)
+        widget.setGraphicsEffect(self._effect)
+
+        # current live state (start mid-range) + the breath animation
+        mid_r = (self._min_r + self._max_r) / 2
+        mid_a = (self._min_a + self._max_a) / 2
+        self._cur = {"r": mid_r, "a": mid_a, "ox": 0.0, "oy": 0.0}
+        self._start = dict(self._cur)
+        self._target = dict(self._cur)
+        self._expand = False
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.valueChanged.connect(self._on_tick)
+        self._anim.finished.connect(self._next_breath)
+        self._apply(self._cur)
+        self._next_breath(first=True)
+
+    def _rand_target(self, expand: bool) -> dict:
+        lo_r, hi_r = self._min_r, self._max_r
+        lo_a, hi_a = self._min_a, self._max_a
+        mid_r, mid_a = (lo_r + hi_r) / 2, (lo_a + hi_a) / 2
+        if expand:  # breathe out -- upper half of each range, jittered
+            r = self._rand.uniform(mid_r, hi_r)
+            a = self._rand.uniform(mid_a, hi_a)
+        else:       # breathe in -- lower half
+            r = self._rand.uniform(lo_r, mid_r)
+            a = self._rand.uniform(lo_a, mid_a)
+        # small offset drift subtly reshapes the halo each breath
+        return {"r": r, "a": a,
+                "ox": self._rand.uniform(-5, 5),
+                "oy": self._rand.uniform(-5, 5)}
+
+    def _next_breath(self, first: bool = False):
+        self._expand = True if first else not self._expand
+        self._start = dict(self._cur)
+        self._target = self._rand_target(self._expand)
+        self._anim.stop()
+        self._anim.setDuration(int(self._rand.uniform(1300, 2800)))  # varied timing
+        self._anim.start()
+
+    def _on_tick(self, value):
+        t = float(value)
+        # ease-in-out by hand (smoothstep) so each breath settles softly
+        e = t * t * (3 - 2 * t)
+        self._cur = {
+            k: self._start[k] + (self._target[k] - self._start[k]) * e
+            for k in self._cur
+        }
+        self._apply(self._cur)
+
+    def _apply(self, st: dict):
+        self._effect.setBlurRadius(st["r"])
+        self._effect.setOffset(st["ox"], st["oy"])
+        c = QColor(self._base)
+        c.setAlpha(int(max(0, min(255, st["a"]))))
+        self._effect.setColor(c)

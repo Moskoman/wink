@@ -29,6 +29,7 @@ except ImportError:
     from ui.design_tokens import COLORS, RADII, SHADOWS, SPACING, TYPE
 
 from ui import theme
+from ui.animations import BreathingGlow
 
 from PySide6.QtCore import Qt, QEasingCurve, QPropertyAnimation
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter
@@ -159,22 +160,11 @@ class _MonitorCard(QWidget):
         c.addWidget(sub)
         # Center the card without letting it stretch to the scrim width.
         outer.addStretch(1)
-        # The pulse is now a soft WHITE BLUR that breathes around the
-        # card -- an animated drop-shadow glow (offset 0), no hard edge
-        # lines. Radius eases up and back down for a smooth loop.
-        self._glow = QGraphicsDropShadowEffect(self)
-        self._glow.setColor(QColor(255, 255, 255, 210))
-        self._glow.setOffset(0, 0)
-        self._glow.setBlurRadius(24)
-        card.setGraphicsEffect(self._glow)
-        self._pulse = QPropertyAnimation(self._glow, b"blurRadius", self)
-        self._pulse.setDuration(1800)
-        self._pulse.setLoopCount(-1)
-        self._pulse.setEasingCurve(QEasingCurve.InOutSine)
-        self._pulse.setKeyValueAt(0.0, 22)
-        self._pulse.setKeyValueAt(0.5, 60)
-        self._pulse.setKeyValueAt(1.0, 22)
-        self._pulse.start()
+        # The pulse is a strong WHITE BLUR that breathes ORGANICALLY
+        # around the card -- radius, opacity, offset and timing all
+        # re-randomized every breath (see animations.BreathingGlow), so
+        # it never loops mechanically. strength>1 makes it louder.
+        self._glow = BreathingGlow(card, color="#ffffff", strength=1.35, parent=self)
 
         self._card = card
         outer.addWidget(card, alignment=Qt.AlignHCenter)
