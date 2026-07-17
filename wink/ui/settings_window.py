@@ -351,6 +351,7 @@ class SettingsWindow(QWidget):
             h = QLabel(hint, objectName="pageHint")
             h.setWordWrap(True)
             lay.addWidget(h)
+        lay.addSpacing(SPACING.space_5)  # breathing room below the title
         return page, lay
 
     def _page_general(self) -> QWidget:
@@ -501,7 +502,7 @@ class SettingsWindow(QWidget):
             }}
             QLabel#pageTitle {{ font-size: {T.size_title}pt; font-weight: {T.weight_semibold}; }}
             QLabel#pageHint {{ font-size: {T.size_caption}pt; color: {C.text_secondary}; }}
-            QLabel#fieldLabel {{ font-size: {T.size_body}pt; }}
+            QLabel#fieldLabel {{ font-size: {T.size_caption}pt; }}
             QPushButton#navBtn {{
                 background: transparent; border: none; border-radius: {R.sm}px;
                 color: {C.text_secondary}; text-align: left;
@@ -529,11 +530,11 @@ class SettingsWindow(QWidget):
             }}
             QLineEdit:focus, QSpinBox:focus {{ border-color: {C.border_strong}; }}
             QCheckBox {{
-                font-family: "{F}"; font-size: {T.size_body}pt;
+                font-family: "{F}"; font-size: {T.size_caption}pt;
                 color: {C.text_primary}; spacing: {S.space_2}px;
             }}
             QCheckBox::indicator {{
-                width: 16px; height: 16px; border-radius: 4px;
+                width: 14px; height: 14px; border-radius: 4px;
                 border: 1px solid {C.border_strong}; background: {C.bg_input};
             }}
             QCheckBox::indicator:checked {{
