@@ -178,6 +178,7 @@ class MainWindow(QWidget):
         self.on_settings_saved = None      # set by wink.py, same as window.py
         self._state = "idle"
         self._last_capture_type = "video"
+        self._session_kinds: set[str] = set()  # capture kinds seen this recording
         self._saved_word = ""
         self._activity: list[dict] = []
 
@@ -435,6 +436,7 @@ class MainWindow(QWidget):
         if state == "recording":
             self._saved_timer.stop()
             self._wink_timer.stop()
+            self._session_kinds.clear()
             self._dot.transition_color(STATE_COLOR["recording"])
             self._status_label.set_text_animated("Recording", ellipsis=True)
             self._hud.show_recording()
@@ -467,7 +469,16 @@ class MainWindow(QWidget):
         word = self._saved_word or "your card"
         self._saved_sub.setText(f'Added to “{word}”')
         self._hud.show_saved(word)
-        self._record_capture(word, self._last_capture_type, ok=True)
+        kinds = set(self._session_kinds) or {self._last_capture_type}
+        if "video" in kinds:
+            # A video capture writes ALL the fields by design -- the
+            # clip, the extracted audio, and the poster/picture stills
+            # (see the anki-field-write stage in the log) -- so every
+            # icon goes green, not just the kind of the last
+            # capture_state event (which is audio, the extraction step,
+            # and was exactly the only-the-speaker-turned-green bug).
+            kinds = {"video", "audio", "screenshot"}
+        self._record_kinds(word, kinds, ok=True)
         self._stack.setCurrentIndex(1)
         self._saved_timer.start(SAVED_PAGE_MS)  # then ;) then back to Ready
 
@@ -499,6 +510,10 @@ class MainWindow(QWidget):
         # type so Recording/Saved copy can name it.
         if capture_type in CAPTURE_NOUN:
             self._last_capture_type = capture_type
+            if capture_type == "everything":
+                self._session_kinds.update(("video", "audio", "screenshot"))
+            else:
+                self._session_kinds.add(capture_type)
 
     def _on_pending_changed(self):
         # Placement of the pending-queue entry point is a deliberate
@@ -576,8 +591,11 @@ class MainWindow(QWidget):
     ACTIVITY_ICON = {"screenshot": "camera", "audio": "speaker", "video": "play"}
 
     def _record_capture(self, word: str, ctype: str, ok: bool = True):
-        word = word or "your card"
         kinds = list(self.ACTIVITY_KINDS) if ctype == "everything" else [ctype]
+        self._record_kinds(word, kinds, ok)
+
+    def _record_kinds(self, word: str, kinds, ok: bool = True):
+        word = word or "your card"
         group = next((g for g in self._activity if g["word"] == word), None)
         if group is None:
             group = {"word": word, "ts": time.time(),
