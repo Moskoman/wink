@@ -12,13 +12,14 @@ capture_overlay.py). Two states, per the settled design decision:
 ditched). Never steals focus (WA_ShowWithoutActivating), never appears
 in the taskbar (Qt.Tool), auto-hides a beat after the save confirmation.
 
-FIXED SIZE, on purpose: the pill is a fixed width/height and is placed
-once, so it (a) never resizes to its text and (b) never drifts off the
-screen edge -- the two bugs the old adjust-size-every-state version had.
-The only variable-length content is the card name in "Saved to <name>",
-which is ELIDED with an ellipsis to fit the fixed text slot (the full
-name always lives in the main window's Recent Activity feed). Sizes are
-tuned so typical names show in full and only long ones get truncated.
+SIZED BY % OF SCREEN, not fixed pixels: raw px look tiny on a hi-res
+monitor at 100% scaling and huge on a small one, so the pill's width is
+a fraction of the (logical) screen width, and its height, font, dot and
+corner radius all scale from that -- consistent at any resolution. It's
+still a FIXED size once computed (placed once), so it never resizes to
+its text and never drifts off the screen edge. The only variable-length
+content, the card name in "Saved to <name>", is ELIDED to the fixed
+text slot (full name lives in the main window's Recent Activity feed).
 
 Driven entirely by MainWindow's state handlers -- this widget has no
 knowledge of the Recorder; it's told what to show.
@@ -28,10 +29,10 @@ import os
 import sys
 
 try:
-    from ui.design_tokens import COLORS, MOTION, RADII, SHADOWS, SPACING, TYPE
+    from ui.design_tokens import COLORS, MOTION, SHADOWS, SPACING, TYPE
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from ui.design_tokens import COLORS, MOTION, RADII, SHADOWS, SPACING, TYPE
+    from ui.design_tokens import COLORS, MOTION, SHADOWS, SPACING, TYPE
 
 from ui.animations import PulseDot, TypingLabel
 
@@ -42,7 +43,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
-    QLabel,
     QVBoxLayout,
     QWidget,
 )
@@ -51,12 +51,14 @@ MARGIN = 24          # gap from the screen's bottom-right corner
 SAVED_HOLD_MS = 1800
 SHADOW_PAD = 24      # room for the drop shadow around the pill
 
-# Fixed pill geometry. Width is tuned so 'Saved to "<name>"' fits a
-# comfortable ~14-char name in full; longer names elide. Everything
-# else ("Recording"/"Processing"/"Error"/"Winked") is shorter and sits
-# next to the dot within the same box.
-PILL_W = 258
-PILL_H = 46
+# The pill's width as a fraction of the screen's (logical) width; this
+# is already the "-30%" value (was ~13.4% before). Everything else is
+# derived from the resulting pill height so proportions hold at any
+# resolution.
+WIDTH_PCT = 0.094
+ASPECT = 0.255       # pill height / pill width
+MIN_W = 150          # floor so it never gets unusably small
+BG_OPACITY = 0.70    # 30% transparency on the card background
 
 
 class CaptureHud(QWidget):
@@ -66,14 +68,24 @@ class CaptureHud(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        # Whole widget is a fixed size (pill + shadow room) -- never
-        # resizes to content, so it can't grow off-screen.
-        self.setFixedSize(PILL_W + 2 * SHADOW_PAD, PILL_H + 2 * SHADOW_PAD)
+
+        # --- size everything off the screen width ---
+        screen_w = QApplication.primaryScreen().availableGeometry().width()
+        pill_w = max(MIN_W, round(screen_w * WIDTH_PCT))
+        pill_h = round(pill_w * ASPECT)
+        self._pill_w, self._pill_h = pill_w, pill_h
+        pad = SPACING.space_4
+        gap = SPACING.space_2
+        dot_r = max(4, round(pill_h * 0.11))
+        radius = round(pill_h * 0.32)
+        font_px = max(11, round(pill_h * 0.30))
+
+        self.setFixedSize(pill_w + 2 * SHADOW_PAD, pill_h + 2 * SHADOW_PAD)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(SHADOW_PAD, SHADOW_PAD, SHADOW_PAD, SHADOW_PAD)
         pill = QFrame(objectName="pill")
-        pill.setFixedSize(PILL_W, PILL_H)
+        pill.setFixedSize(pill_w, pill_h)
         outer.addWidget(pill)
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(SHADOWS.card.blur_radius)
@@ -82,9 +94,9 @@ class CaptureHud(QWidget):
         pill.setGraphicsEffect(shadow)
 
         lay = QHBoxLayout(pill)
-        lay.setContentsMargins(SPACING.space_4, 0, SPACING.space_4, 0)
-        lay.setSpacing(SPACING.space_2)
-        self._dot = PulseDot(color="#e5484d", dot_radius=5, max_scale=2.4,
+        lay.setContentsMargins(pad, 0, pad, 0)
+        lay.setSpacing(gap)
+        self._dot = PulseDot(color="#e5484d", dot_radius=dot_r, max_scale=2.4,
                              ring_opacity=0.55, soft_edges=True,
                              period_ms=MOTION.duration_slow * 5, pulsing=True)
         lay.addWidget(self._dot)
@@ -92,25 +104,26 @@ class CaptureHud(QWidget):
         self._label.setObjectName("hudText")
         lay.addWidget(self._label, stretch=1)
 
-        # Font metrics for eliding the card name to the label's slot.
-        f = QFont(self._font)
-        f.setPointSize(TYPE.size_body)
-        f.setWeight(QFont.Medium)
-        self._fm = QFontMetrics(f)
-        # Width available to the label = pill minus its h-padding, the
-        # dot, and the row spacing.
-        self._text_avail = (PILL_W - 2 * SPACING.space_4
-                            - self._dot.width() - SPACING.space_2)
+        # SemiBold, sized to the pill. Set on the label directly so the
+        # elision metrics below use the exact same font.
+        font = QFont(self._font)
+        font.setPixelSize(font_px)
+        font.setWeight(QFont.DemiBold)   # SemiBold
+        self._label.setFont(font)
+        self._fm = QFontMetrics(font)
+        self._text_avail = pill_w - 2 * pad - self._dot.width() - gap
 
         self._hide_timer = QTimer(self, singleShot=True, timeout=self.hide)
+        self._wink_timer = QTimer(self, singleShot=True, timeout=self._show_wink)
+        # 30% transparency on the card; colour still from the token ramp.
+        c = QColor(COLORS.bg_surface)
+        bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, {BG_OPACITY})"
         self.setStyleSheet(
             "QFrame#pill {"
-            f" background: {COLORS.bg_surface};"
+            f" background: {bg};"
             f" border: 1px solid {COLORS.border};"
-            f" border-radius: {RADII.lg}px; }}"
-            "QLabel#hudText {"
-            f' font-family: "{self._font}"; font-size: {TYPE.size_body}pt;'
-            f" font-weight: {TYPE.weight_medium}; color: {COLORS.text_primary}; }}"
+            f" border-radius: {radius}px; }}"
+            f" QLabel#hudText {{ color: {COLORS.text_primary}; }}"
         )
         self._place()
 
@@ -118,12 +131,14 @@ class CaptureHud(QWidget):
 
     def show_recording(self):
         self._hide_timer.stop()
+        self._wink_timer.stop()
         self._dot.transition_color("#e5484d")
         self._label.set_text_animated("Recording", ellipsis=True)
         self.show()
 
     def show_processing(self):
         self._hide_timer.stop()
+        self._wink_timer.stop()
         self._dot.transition_color("#4d8dff")
         self._label.set_text_animated("Processing", ellipsis=True)
 
@@ -131,10 +146,16 @@ class CaptureHud(QWidget):
         self._dot.transition_color("#46c17e")
         self._label.set_text_animated(self._saved_text(word))
         self.show()
+        self._wink_timer.start(SAVED_HOLD_MS)  # then a short ;) then hide
+
+    def _show_wink(self):
+        # Second beat: erase the saved text and wink, like the main tab.
+        self._label.set_text_animated(";)")
         self._hide_timer.start(SAVED_HOLD_MS)
 
     def dismiss(self):
         self._hide_timer.stop()
+        self._wink_timer.stop()
         self.hide()
 
     # -- internals --------------------------------------------------------------
