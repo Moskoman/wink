@@ -540,8 +540,12 @@ class GlowLayer(QWidget):
       glow_speed        0.2-3.0  overall rate of breathing + morphing
       size_variation    0.0-1.0  how much the breath PEAK drifts breath
                                  to breath (irregular size)
-      shape_variation   0.0-1.0  amplitude of the per-point wobble -- the
-                                 blob-iness; 0 = near-circle, 1 = very amoeba
+      shape_variation   0.0-1.0  amplitude of the per-point wobble -- how
+                                 much the outline morphs. At 0 the glow is
+                                 a clean rounded rectangle matching the
+                                 source (see set_source); higher = more
+                                 organic wobble, but it still reads as the
+                                 source shape, breathing
       opacity           0.0-1.0  peak alpha of the white fill
       acceleration      1.0-4.0  easing sharpness of the breath (1 = linear
                                  glide, higher = quick surge then hold)
@@ -558,7 +562,7 @@ class GlowLayer(QWidget):
         self,
         parent: QWidget | None = None,
         color: str = "#ffffff",
-        points: int = 9,
+        points: int = 16,
         blur: float = 32.0,
         glow_size: float = 1.0,
         glow_range: float = 1.6,
@@ -572,7 +576,15 @@ class GlowLayer(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_NoSystemBackground)
         self._color = QColor(color)
-        self._n = max(3, points)
+        self._n = max(8, points)
+        # Source shape the glow hugs: half-extents + center, in this
+        # widget's coords. Set via set_source() -- until then it falls
+        # back to a square derived from the widget size.
+        self._src_hw = None
+        self._src_hh = None
+        self._cx = None
+        self._cy = None
+        self._squareness = 4.0  # superellipse exponent: ~4 = rounded rectangle
 
         self.glow_size = glow_size          # overall base-size multiplier
         self.glow_range = glow_range
@@ -604,6 +616,16 @@ class GlowLayer(QWidget):
         if name in self.PARAMS:
             setattr(self, name, float(value))
 
+    def set_source(self, width: float, height: float, cx: float, cy: float):
+        """Tell the glow the size and center of the widget it wraps (in
+        this layer's own coordinates), so its base outline is a rounded
+        RECTANGLE of that aspect -- the glow respects the source shape
+        instead of always being roundish."""
+        self._src_hw = width / 2.0
+        self._src_hh = height / 2.0
+        self._cx = cx
+        self._cy = cy
+
     def _ease(self, b: float) -> float:
         """Symmetric easing controlled by acceleration: 1 = linear,
         higher = the breath surges toward its extremes then eases."""
@@ -623,18 +645,31 @@ class GlowLayer(QWidget):
         peak = 1.0 - self.size_variation * 0.5 * (0.5 * (1.0 + math.sin(t * 0.21)))
         scale = 1.0 + (self.glow_range - 1.0) * self._ease(b) * peak
 
-        cx, cy = self.width() / 2.0, self.height() / 2.0
-        # Base radius sized so the fullest blob still fits with blur room.
-        base = min(self.width(), self.height()) / 2.0 / (self.glow_range * 1.9)
-        base *= self.glow_size
+        # Base outline is a rounded RECTANGLE matching the source widget
+        # (falls back to a square if set_source wasn't called). PAD makes
+        # the glow sit a little beyond the source edges.
+        PAD = 30.0
+        if self._src_hw is not None:
+            cx, cy = self._cx, self._cy
+            base_hw, base_hh = self._src_hw + PAD, self._src_hh + PAD
+        else:
+            cx, cy = self.width() / 2.0, self.height() / 2.0
+            base_hw = base_hh = min(self.width(), self.height()) / 4.0
+        hw = base_hw * self.glow_size * scale
+        hh = base_hh * self.glow_size * scale
+        k = 2.0 / self._squareness
 
         pts = []
         for i in range(self._n):
             ang = 2.0 * math.pi * i / self._n
+            ct, st = math.cos(ang), math.sin(ang)
+            # Superellipse unit point -> rounded-rectangle silhouette.
+            ux = math.copysign(abs(ct) ** k, ct)
+            uy = math.copysign(abs(st) ** k, st)
             wob = (0.6 * math.sin(self._f1[i] * t + self._p1[i])
                    + 0.4 * math.sin(self._f2[i] * t + self._p2[i]))
-            r = base * scale * (1.0 + self.shape_variation * 0.55 * wob)
-            pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+            f = 1.0 + self.shape_variation * 0.4 * wob   # morph in/out along normal
+            pts.append((cx + ux * hw * f, cy + uy * hh * f))
 
         col = QColor(self._color)
         col.setAlphaF(max(0.0, min(1.0, self.opacity * (0.8 + 0.2 * b))))

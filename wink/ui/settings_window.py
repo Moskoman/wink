@@ -267,9 +267,13 @@ class _MonitorCard(QWidget):
         lbl.setText(f"{value:.2f}")
 
     def _position_glow(self):
+        # Glow layer covers the WHOLE window (unlimited blur/blob room),
+        # then hugs the card's rounded-rectangle shape via set_source so
+        # the glow respects the card outline, not a circle.
+        self._glow.setGeometry(self.rect())
         g = self._card.geometry()
-        m = self.GLOW_MARGIN
-        self._glow.setGeometry(g.x() - m, g.y() - m, g.width() + 2 * m, g.height() + 2 * m)
+        cen = g.center()
+        self._glow.set_source(g.width(), g.height(), cen.x(), cen.y())
         self._glow.lower()          # behind the card
         self._card.raise_()
 
