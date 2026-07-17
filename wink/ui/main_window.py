@@ -30,10 +30,9 @@ State flow (mirrors the Recorder's own state machine plus the Saved
 confirmation the mockup adds):
 
     idle       -> "Ready whenever you are  (;" header, card + activity
-    recording  -> ONLY the header changes (ref image 2): red dot,
-                  "Recording...", mini waveform + HH:MM:SS strip; the
-                  Last Edited Card / Recent Activity sections stay put
-    processing -> strip freezes, status "Processing..."
+    recording  -> ONLY the header title changes: red dot + "Recording"
+                  with an animated ellipsis; everything else stays put
+    processing -> "Processing" with animated ellipsis
     idle after processing -> Saved page (big checkmark, "Video saved!
                   Added to <word>") for 3s, then back to Ready. An idle
                   that DIDN'T follow processing (e.g. a cancelled or
@@ -65,7 +64,7 @@ except ImportError:
     from ui.design_tokens import COLORS, LOGO_SVG, MOTION, RADII, SHADOWS, SPACING, TYPE
 
 from ui import icons, theme
-from ui.animations import PulseDot, TypingLabel, WaveformBars
+from ui.animations import PulseDot, TypingLabel
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPixmap
@@ -178,7 +177,6 @@ class MainWindow(QWidget):
         self._last_capture_type = "video"
         self._saved_word = ""
         self._activity: list[dict] = []
-        self._rec_started = 0.0
 
         self._font = theme.load_fonts()
 
@@ -193,7 +191,6 @@ class MainWindow(QWidget):
 
         self._saved_timer = QTimer(self, singleShot=True, timeout=self._leave_saved_page)
         self._error_timer = QTimer(self, singleShot=True, timeout=self._clear_error)
-        self._rec_timer = QTimer(self, interval=100, timeout=self._tick_recording)
         self._age_timer = QTimer(self, interval=10000, timeout=self._refresh_times)
         self._age_timer.start()
 
@@ -209,7 +206,7 @@ class MainWindow(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("Wink")
-        self.setFixedSize(400, 560)
+        self.resize(400, 560)
 
         outer = QVBoxLayout(self)
         m = int(SHADOW_MARGIN)
@@ -284,25 +281,6 @@ class MainWindow(QWidget):
         self._status_label = TypingLabel(STATUS_TEXT["idle"])
         self._status_label.setObjectName("statusTitle")
         col.addWidget(self._status_label)
-        # Recording strip (ref image 2): a tiny waveform + timer tucked
-        # under the title. Recording changes ONLY this title section --
-        # Last Edited Card and Recent Activity stay right where they are.
-        self._rec_strip = QFrame(objectName="recStrip")
-        self._rec_strip.setFixedHeight(20)  # slot is ALWAYS reserved --
-        # only its children toggle, so the header (and the window) never
-        # changes size between states.
-        strip = QHBoxLayout(self._rec_strip)
-        strip.setContentsMargins(0, 2, 0, 0)
-        strip.setSpacing(SPACING.space_2)
-        self._mini_wave = WaveformBars(bar_count=14, tick_ms=70)
-        self._mini_wave.setFixedSize(96, 14)
-        strip.addWidget(self._mini_wave)
-        self._timer_label = QLabel("00:00:00", objectName="miniTimer")
-        strip.addWidget(self._timer_label)
-        strip.addStretch(1)
-        self._mini_wave.setVisible(False)
-        self._timer_label.setVisible(False)
-        col.addWidget(self._rec_strip)
         lay.addLayout(col)
         lay.addStretch(1)
         return box
@@ -416,6 +394,9 @@ class MainWindow(QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(handler)
             lay.addWidget(b, stretch=1)
+        ver = QLabel(f"v{self.version}" if self.version else "",
+                     objectName="versionLabel")
+        lay.addWidget(ver)
         bar.setFixedHeight(46)
         return bar
 
@@ -445,18 +426,10 @@ class MainWindow(QWidget):
             self._saved_timer.stop()
             self._dot.transition_color(STATE_COLOR["recording"])
             self._status_label.set_text_animated("Recording", ellipsis=True)
-            self._rec_started = time.monotonic()
-            self._timer_label.setText("00:00:00")
-            self._rec_timer.start()
-            self._mini_wave.reset()
-            self._mini_wave.start()
-            self._set_strip_visible(True)
             self._stack.setCurrentIndex(0)
         elif state == "processing":
             self._dot.transition_color(STATE_COLOR["processing"])
             self._status_label.set_text_animated("Processing", ellipsis=True)
-            self._rec_timer.stop()
-            self._mini_wave.stop()
         elif state == "idle":
             if prev == "processing":
                 self._enter_saved()
@@ -470,18 +443,12 @@ class MainWindow(QWidget):
         else:
             self._status_label.set_text_animated(STATUS_TEXT["idle"])
         self._status_label.setToolTip("")
-        self._rec_timer.stop()
-        self._mini_wave.reset()
-        self._set_strip_visible(False)
         self._stack.setCurrentIndex(0)
 
     def _enter_saved(self):
         noun = CAPTURE_NOUN.get(self._last_capture_type, "Capture")
         self._dot.transition_color(SUCCESS_COLOR)
         self._status_label.set_text_animated("Winked successfully")
-        self._rec_timer.stop()
-        self._mini_wave.reset()
-        self._set_strip_visible(False)
         self._saved_title.setText(f"{noun} saved!")
         word = self._saved_word or "your card"
         self._saved_sub.setText(f'Added to “{word}”')
@@ -492,14 +459,6 @@ class MainWindow(QWidget):
     def _leave_saved_page(self):
         if self._state == "idle":
             self._enter_idle()
-
-    def _set_strip_visible(self, on: bool):
-        self._mini_wave.setVisible(on)
-        self._timer_label.setVisible(on)
-
-    def _tick_recording(self):
-        el = int(time.monotonic() - self._rec_started)
-        self._timer_label.setText(f"{el // 3600:02d}:{el % 3600 // 60:02d}:{el % 60:02d}")
 
     def _on_error(self, message: str):
         logger.info("UI error banner: %s", message)
@@ -736,8 +695,6 @@ class MainWindow(QWidget):
                 font-size: {T.size_caption}pt; font-weight: {T.weight_medium};
                 color: {C.text_secondary};
             }}
-            QFrame#recStrip {{ background: transparent; border: none; }}
-            QLabel#miniTimer {{ font-size: {T.size_caption}pt; color: {C.text_secondary}; }}
             QLabel#savedTitle {{ font-size: {T.size_title}pt; font-weight: {T.weight_semibold}; }}
             QLabel#savedSub {{ font-size: {T.size_body}pt; color: {C.text_secondary}; }}
             QFrame#card {{
@@ -758,6 +715,10 @@ class MainWindow(QWidget):
             QLabel#activityText {{ font-size: {T.size_caption}pt; }}
             QFrame#activityRow:hover {{ border-color: {C.border_strong}; }}
             QLabel#activityTime {{ font-size: {T.size_caption}pt; color: {C.text_tertiary}; }}
+            QLabel#versionLabel {{
+                font-size: {T.size_caption}pt; color: {C.text_tertiary};
+                padding-right: {S.space_2}px;
+            }}
             QFrame#footer {{
                 background: {C.bg_titlebar}; border: none;
                 border-top: 1px solid {C.border};
@@ -835,7 +796,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    win = MainWindow(version="dev", cfg={}, demo=True)
+    win = MainWindow(version="0.0-dev", cfg={}, demo=True)
     win.show()
     sys.exit(app.exec())
 
