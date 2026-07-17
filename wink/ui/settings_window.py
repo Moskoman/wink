@@ -143,21 +143,21 @@ class _MonitorCard(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
 
         card = QFrame(objectName="monitorCard")
-        card.setMinimumWidth(340)  # min, not fixed -- so the title never clips
+        card.setMinimumWidth(255)  # ~25% smaller; min not fixed so text never clips
         card.setCursor(Qt.PointingHandCursor)
         card.mousePressEvent = (
             lambda e: self._on_pick(self._index) if e.button() == Qt.LeftButton else None
         )
         c = QVBoxLayout(card)
-        c.setContentsMargins(SPACING.space_6, SPACING.space_5, SPACING.space_6, SPACING.space_5)
-        c.setSpacing(SPACING.space_3)
+        c.setContentsMargins(SPACING.space_5, SPACING.space_4, SPACING.space_5, SPACING.space_4)
+        c.setSpacing(SPACING.space_2)
 
         # The house pulse -- same animation as the status circle. Parent
         # it to the card explicitly so it lives in the same top-level
         # window's paint tree (the pulse timer drives its own repaints).
         dot_row = QHBoxLayout()
         dot_row.addStretch(1)
-        dot_row.addWidget(PulseDot(color=COLORS.accent, dot_radius=8, max_scale=2.4,
+        dot_row.addWidget(PulseDot(color=COLORS.accent, dot_radius=6, max_scale=2.4,
                                    ring_opacity=0.55, soft_edges=True, pulsing=True,
                                    parent=card))
         dot_row.addStretch(1)
@@ -183,7 +183,7 @@ class _MonitorCard(QWidget):
             QFrame#monitorCard:hover {{ border-color: {COLORS.accent}; }}
             QLabel {{ font-family: "{TYPE.family}"; color: {COLORS.text_primary}; }}
             QLabel#monitorTitle {{
-                font-size: {TYPE.size_title}pt; font-weight: {TYPE.weight_semibold};
+                font-size: 15pt; font-weight: {TYPE.weight_semibold};
             }}
             QLabel#monitorHint {{
                 font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary};
@@ -198,7 +198,7 @@ class _MonitorCard(QWidget):
         # #AARRGGBB, so "#00000099" would come out fully TRANSPARENT
         # (alpha 0x00), which is why the overlay was invisible before.
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 150))
+        p.fillRect(self.rect(), QColor(0, 0, 0, 205))  # ~80% black -- darker
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -224,10 +224,12 @@ class _MonitorCard(QWidget):
 class MonitorPicker:
     """Shows one _MonitorCard centered on every attached monitor; the
     user clicks the one they want captured (the exact flow requested:
-    a square on the center of every monitor). Esc cancels."""
+    a square on the center of every monitor). Esc cancels. on_done is
+    always called exactly once with the chosen index, or None if
+    cancelled -- so the caller can restore whatever it hid."""
 
-    def __init__(self, on_picked):
-        self._on_picked = on_picked
+    def __init__(self, on_done):
+        self._on_done = on_done
         self._cards = [
             _MonitorCard(i, screen, self._pick)
             for i, screen in enumerate(QGuiApplication.screens())
@@ -239,8 +241,7 @@ class MonitorPicker:
         for card in self._cards:
             card.close()
         self._cards = []
-        if index is not None:
-            self._on_picked(index)
+        self._on_done(index)
 
 
 class SettingsWindow(QWidget):
@@ -468,11 +469,20 @@ class SettingsWindow(QWidget):
         return f"Monitor {self._capture_monitor + 1} of {len(screens)}"
 
     def _choose_monitor(self):
-        self._picker = MonitorPicker(self._on_monitor_picked)
+        # Hide the (application-modal) settings window while the picker
+        # is up: the modal would otherwise block input AND animation
+        # events to the picker's own top-level windows, and compete with
+        # them for z-order. Hidden, it can't do either.
+        self.hide()
+        self._picker = MonitorPicker(self._on_monitor_done)
 
-    def _on_monitor_picked(self, index: int):
-        self._capture_monitor = index
-        self._btn_monitor.setText(self._monitor_label())
+    def _on_monitor_done(self, index):
+        if index is not None:
+            self._capture_monitor = index
+            self._btn_monitor.setText(self._monitor_label())
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     # -- save -----------------------------------------------------------------
 
