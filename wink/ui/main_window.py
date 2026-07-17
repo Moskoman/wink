@@ -469,6 +469,7 @@ class MainWindow(QWidget):
         word = self._saved_word or "your card"
         self._saved_sub.setText(f'Added to “{word}”')
         self._hud.show_saved(word)
+        note_id = self.last_note_id
         kinds = set(self._session_kinds) or {self._last_capture_type}
         if "video" in kinds:
             # A video capture writes ALL the fields by design -- the
@@ -478,7 +479,7 @@ class MainWindow(QWidget):
             # capture_state event (which is audio, the extraction step,
             # and was exactly the only-the-speaker-turned-green bug).
             kinds = {"video", "audio", "screenshot"}
-        self._record_kinds(word, kinds, ok=True)
+        self._record_kinds(word, kinds, ok=True, note_id=note_id)
         self._stack.setCurrentIndex(1)
         self._saved_timer.start(SAVED_PAGE_MS)  # then ;) then back to Ready
 
@@ -569,10 +570,12 @@ class MainWindow(QWidget):
         threading.Thread(target=worker, daemon=True).start()
 
     def _open_last_card_in_anki(self):
-        if self.last_note_id is None:
+        self._open_note_in_anki(self.last_note_id)
+
+    def _open_note_in_anki(self, note_id):
+        if note_id is None:
             return
         import threading
-        note_id = self.last_note_id
 
         def worker():
             try:
@@ -586,22 +589,25 @@ class MainWindow(QWidget):
     # One row per card: check + word + one icon per capture kind
     # (screenshot/audio/video, mockup order). Icon color = item status:
     # green ok, yellow failed-but-retryable, gray not-captured-by-design.
-    # A row containing any failed item is clickable to retry the insert.
+    # Left-click opens the card in Anki; a row with any failed item also
+    # supports right-click to retry the insert.
     ACTIVITY_KINDS = ("screenshot", "audio", "video")
     ACTIVITY_ICON = {"screenshot": "camera", "audio": "speaker", "video": "play"}
 
-    def _record_capture(self, word: str, ctype: str, ok: bool = True):
+    def _record_capture(self, word: str, ctype: str, ok: bool = True, note_id=None):
         kinds = list(self.ACTIVITY_KINDS) if ctype == "everything" else [ctype]
-        self._record_kinds(word, kinds, ok)
+        self._record_kinds(word, kinds, ok, note_id)
 
-    def _record_kinds(self, word: str, kinds, ok: bool = True):
+    def _record_kinds(self, word: str, kinds, ok: bool = True, note_id=None):
         word = word or "your card"
         group = next((g for g in self._activity if g["word"] == word), None)
         if group is None:
-            group = {"word": word, "ts": time.time(),
+            group = {"word": word, "ts": time.time(), "note_id": note_id,
                      "items": {k: "absent" for k in self.ACTIVITY_KINDS}}
         else:
             self._activity.remove(group)
+        if note_id is not None:
+            group["note_id"] = note_id
         for k in kinds:
             if k in group["items"]:
                 group["items"][k] = "ok" if ok else "failed"
@@ -641,11 +647,19 @@ class MainWindow(QWidget):
             h.addWidget(k_ic)
         h.addStretch(1)
         h.addWidget(QLabel(_rel_time(group["ts"]), objectName="activityTime"))
-        if any_failed:
-            row.setCursor(Qt.PointingHandCursor)
-            row.setToolTip("Some items failed to insert -- click to retry")
-            row.mousePressEvent = lambda e, w=group["word"]: self._retry_group(w)
+        row.setCursor(Qt.PointingHandCursor)
+        row.setToolTip(
+            "Click to open in Anki  ·  right-click to retry failed items"
+            if any_failed else "Click to open in Anki"
+        )
+        row.mousePressEvent = lambda e, g=group: self._activity_row_clicked(e, g)
         return row
+
+    def _activity_row_clicked(self, event, group: dict):
+        if event.button() == Qt.RightButton and "failed" in group["items"].values():
+            self._retry_group(group["word"])
+        elif event.button() == Qt.LeftButton:
+            self._open_note_in_anki(group.get("note_id"))
 
     def _retry_group(self, word: str):
         """Retry failed inserts for this card. Real wiring goes through
