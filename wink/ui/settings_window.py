@@ -129,36 +129,37 @@ class HotkeyButton(QPushButton):
 
 class _MonitorCard(QWidget):
     """Full-screen dark scrim over one monitor with a pulsing card
-    centered on top. Clicking the card picks that monitor; Esc cancels.
-    Child window of the (application-modal) settings window so it still
-    receives input while the modal is up."""
+    centered on top. Clicking the card picks that monitor; Esc cancels."""
 
-    def __init__(self, index: int, screen, on_pick, owner: QWidget):
-        super().__init__(owner)
+    def __init__(self, index: int, screen, on_pick):
+        super().__init__()
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFocusPolicy(Qt.StrongFocus)
         self._on_pick = on_pick
         self._index = index
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setAlignment(Qt.AlignCenter)
 
         card = QFrame(objectName="monitorCard")
-        card.setFixedWidth(320)
+        card.setMinimumWidth(340)  # min, not fixed -- so the title never clips
         card.setCursor(Qt.PointingHandCursor)
         card.mousePressEvent = (
             lambda e: self._on_pick(self._index) if e.button() == Qt.LeftButton else None
         )
         c = QVBoxLayout(card)
         c.setContentsMargins(SPACING.space_6, SPACING.space_5, SPACING.space_6, SPACING.space_5)
-        c.setSpacing(SPACING.space_2)
+        c.setSpacing(SPACING.space_3)
 
-        # The house pulse -- same animation as the status circle.
+        # The house pulse -- same animation as the status circle. Parent
+        # it to the card explicitly so it lives in the same top-level
+        # window's paint tree (the pulse timer drives its own repaints).
         dot_row = QHBoxLayout()
         dot_row.addStretch(1)
         dot_row.addWidget(PulseDot(color=COLORS.accent, dot_radius=8, max_scale=2.4,
-                                   ring_opacity=0.55, soft_edges=True, pulsing=True))
+                                   ring_opacity=0.55, soft_edges=True, pulsing=True,
+                                   parent=card))
         dot_row.addStretch(1)
         c.addLayout(dot_row)
 
@@ -168,7 +169,10 @@ class _MonitorCard(QWidget):
         sub.setAlignment(Qt.AlignCenter)
         c.addWidget(title)
         c.addWidget(sub)
-        outer.addWidget(card, alignment=Qt.AlignCenter)
+        # Center the card without letting it stretch to the scrim width.
+        outer.addStretch(1)
+        outer.addWidget(card, alignment=Qt.AlignHCenter)
+        outer.addStretch(1)
 
         self.setStyleSheet(f"""
             QFrame#monitorCard {{
@@ -188,14 +192,33 @@ class _MonitorCard(QWidget):
         self.setGeometry(screen.geometry())  # cover the whole monitor
 
     def paintEvent(self, event):
-        # The scrim: translucent black over the entire monitor, card on
-        # top (the card is a child widget, so it paints after this).
+        # The scrim: ~60% black over the entire monitor, card on top (the
+        # card is a child widget, so it paints after this). Alpha is set
+        # explicitly -- Qt reads an 8-digit hex like COLORS.scrim as
+        # #AARRGGBB, so "#00000099" would come out fully TRANSPARENT
+        # (alpha 0x00), which is why the overlay was invisible before.
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(COLORS.scrim))
+        p.fillRect(self.rect(), QColor(0, 0, 0, 150))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Force our window to the foreground and capture the keyboard, so
+        # Esc/clicks land here instead of leaking to whatever app (e.g.
+        # Photoshop) was focused when the picker opened.
+        self.raise_()
+        self.activateWindow()
+        self.setFocus()
+        self.grabKeyboard()
+
+    def close(self):
+        self.releaseKeyboard()
+        super().close()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
             self._on_pick(None)  # cancel
+        else:
+            super().keyPressEvent(event)
 
 
 class MonitorPicker:
@@ -203,17 +226,14 @@ class MonitorPicker:
     user clicks the one they want captured (the exact flow requested:
     a square on the center of every monitor). Esc cancels."""
 
-    def __init__(self, owner: QWidget, on_picked):
+    def __init__(self, on_picked):
         self._on_picked = on_picked
         self._cards = [
-            _MonitorCard(i, screen, self._pick, owner)
+            _MonitorCard(i, screen, self._pick)
             for i, screen in enumerate(QGuiApplication.screens())
         ]
         for card in self._cards:
             card.show()
-        if self._cards:
-            self._cards[0].activateWindow()
-            self._cards[0].setFocus()
 
     def _pick(self, index):
         for card in self._cards:
@@ -448,7 +468,7 @@ class SettingsWindow(QWidget):
         return f"Monitor {self._capture_monitor + 1} of {len(screens)}"
 
     def _choose_monitor(self):
-        self._picker = MonitorPicker(self, self._on_monitor_picked)
+        self._picker = MonitorPicker(self._on_monitor_picked)
 
     def _on_monitor_picked(self, index: int):
         self._capture_monitor = index
