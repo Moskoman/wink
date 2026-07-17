@@ -67,13 +67,14 @@ from ui import icons, theme
 from ui.animations import PulseDot, TypingLabel
 from ui.capture_hud import CaptureHud
 
-from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPropertyAnimation, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QGraphicsDropShadowEffect,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -230,21 +231,82 @@ class MainWindow(QWidget):
         body = QVBoxLayout(self._frame)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
+        # The title bar is OUTSIDE the root stack -- it never moves, which
+        # is what makes the onboarding -> main hand-off read as the same
+        # window. Everything below it swaps via the root stack.
         body.addWidget(self._build_title_bar())
-        body.addWidget(self._build_status_header())
-        body.addWidget(self._divider())
 
+        self._root = QStackedWidget()
+        self._root.addWidget(self._build_main_page())   # index 0: the app
+        body.addWidget(self._root, stretch=1)
+
+        self._onboarding = None  # set when show_onboarding() is called
+        self._build_tray()
+        self.setStyleSheet(self._qss())
+
+    def _build_main_page(self) -> QWidget:
+        """The normal app content (status header + Ready/Saved stack +
+        footer). One page of the root stack, so onboarding can be another
+        page hosted in the exact same window shell."""
+        page = QFrame(objectName="mainPage")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self._build_status_header())
+        lay.addWidget(self._divider())
         # Middle zone: Ready shows card+activity (and stays put while
         # recording -- only the header strip changes); Saved swaps in
         # the confirmation card.
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_ready_page())  # 0
         self._stack.addWidget(self._build_saved_page())  # 1
-        body.addWidget(self._stack, stretch=1)
+        lay.addWidget(self._stack, stretch=1)
+        lay.addWidget(self._build_footer())
+        return page
 
-        body.addWidget(self._build_footer())
-        self._build_tray()
-        self.setStyleSheet(self._qss())
+    # -- root-stack navigation: onboarding <-> main -------------------------
+
+    def show_onboarding(self, widget: QWidget):
+        """Put an onboarding flow widget into the shared shell and switch
+        to it (used on first run, before the main app is shown)."""
+        self._onboarding = widget
+        self._root.addWidget(widget)          # index 1
+        self._root.setCurrentWidget(widget)
+
+    def finish_onboarding(self):
+        """Seamless hand-off: crossfade from the onboarding flow to the
+        main app, then drop the onboarding page. The title bar (and the
+        window frame) never move."""
+        self._crossfade_to(self._root.widget(0))
+        if self._onboarding is not None:
+            ob = self._onboarding
+            self._onboarding = None
+            QTimer.singleShot(MOTION.duration_base * 2 + 60,
+                              lambda: (self._root.removeWidget(ob), ob.deleteLater()))
+
+    def _crossfade_to(self, target: QWidget):
+        """Fade the root stack out, switch to `target`, fade back in --
+        both pages share the same background so it reads as a dissolve."""
+        eff = QGraphicsOpacityEffect(self._root)
+        self._root.setGraphicsEffect(eff)
+        fade_out = QPropertyAnimation(eff, b"opacity", self)
+        fade_out.setDuration(MOTION.duration_base)
+        fade_out.setStartValue(1.0)
+        fade_out.setEndValue(0.0)
+
+        def _switch():
+            self._root.setCurrentWidget(target)
+            fade_in = QPropertyAnimation(eff, b"opacity", self)
+            fade_in.setDuration(MOTION.duration_base)
+            fade_in.setStartValue(0.0)
+            fade_in.setEndValue(1.0)
+            fade_in.finished.connect(lambda: self._root.setGraphicsEffect(None))
+            fade_in.start()
+            self._fade_in = fade_in  # keep a ref
+
+        fade_out.finished.connect(_switch)
+        fade_out.start()
+        self._fade_out = fade_out
 
     def _divider(self) -> QFrame:
         line = QFrame(objectName="divider")
