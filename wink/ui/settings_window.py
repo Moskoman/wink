@@ -29,10 +29,9 @@ except ImportError:
     from ui.design_tokens import COLORS, RADII, SHADOWS, SPACING, TYPE
 
 from ui import theme
-from ui.animations import PulseDot
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter
+from PySide6.QtCore import Qt, QRectF, QVariantAnimation
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -139,6 +138,19 @@ class _MonitorCard(QWidget):
         self._on_pick = on_pick
         self._index = index
 
+        # Pulse rings emanate from the OUTSIDE of the card. Driven by one
+        # looping animation that repaints the whole scrim window; the
+        # rings themselves are drawn in paintEvent around the card's live
+        # geometry (see _RING_COUNT / _RING_MAX_GROW below).
+        self._pulse_phase = 0.0
+        self._pulse = QVariantAnimation(self)
+        self._pulse.setStartValue(0.0)
+        self._pulse.setEndValue(1.0)
+        self._pulse.setDuration(1800)
+        self._pulse.setLoopCount(-1)
+        self._pulse.valueChanged.connect(self._on_pulse)
+        self._pulse.start()
+
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -152,17 +164,6 @@ class _MonitorCard(QWidget):
         c.setContentsMargins(SPACING.space_5, SPACING.space_4, SPACING.space_5, SPACING.space_4)
         c.setSpacing(SPACING.space_2)
 
-        # The house pulse -- same animation as the status circle. Parent
-        # it to the card explicitly so it lives in the same top-level
-        # window's paint tree (the pulse timer drives its own repaints).
-        dot_row = QHBoxLayout()
-        dot_row.addStretch(1)
-        dot_row.addWidget(PulseDot(color=COLORS.accent, dot_radius=6, max_scale=2.4,
-                                   ring_opacity=0.55, soft_edges=True, pulsing=True,
-                                   parent=card))
-        dot_row.addStretch(1)
-        c.addLayout(dot_row)
-
         title = QLabel("Capture this monitor.", objectName="monitorTitle")
         title.setAlignment(Qt.AlignCenter)
         sub = QLabel("Esc to cancel", objectName="monitorHint")
@@ -171,6 +172,7 @@ class _MonitorCard(QWidget):
         c.addWidget(sub)
         # Center the card without letting it stretch to the scrim width.
         outer.addStretch(1)
+        self._card = card
         outer.addWidget(card, alignment=Qt.AlignHCenter)
         outer.addStretch(1)
 
@@ -191,14 +193,34 @@ class _MonitorCard(QWidget):
         """)
         self.setGeometry(screen.geometry())  # cover the whole monitor
 
+    _RING_COUNT = 3
+    _RING_MAX_GROW = 46      # px the outermost ring expands past the card edge
+    _RING_OPACITY = 0.5
+
+    def _on_pulse(self, value):
+        self._pulse_phase = float(value)
+        self.update()
+
     def paintEvent(self, event):
-        # The scrim: ~60% black over the entire monitor, card on top (the
-        # card is a child widget, so it paints after this). Alpha is set
-        # explicitly -- Qt reads an 8-digit hex like COLORS.scrim as
-        # #AARRGGBB, so "#00000099" would come out fully TRANSPARENT
-        # (alpha 0x00), which is why the overlay was invisible before.
+        # Scrim (~80% black), then pulse rings around the OUTSIDE of the
+        # card. Alpha is explicit -- Qt reads an 8-digit hex as #AARRGGBB,
+        # so COLORS.scrim "#00000099" would be fully transparent.
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 205))  # ~80% black -- darker
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 205))
+
+        base = QRectF(self._card.geometry())  # card rect in window coords
+        p.setBrush(Qt.NoBrush)
+        for i in range(self._RING_COUNT):
+            phase = (self._pulse_phase + i / self._RING_COUNT) % 1.0
+            eased = 1.0 - (1.0 - phase) ** 2   # brisk out, gentle settle
+            grow = eased * self._RING_MAX_GROW
+            ring = QColor(COLORS.accent)
+            ring.setAlphaF(self._RING_OPACITY * (1.0 - phase))
+            p.setPen(QPen(ring, 2))
+            rect = base.adjusted(-grow, -grow, grow, grow)
+            radius = RADII.lg + grow
+            p.drawRoundedRect(rect, radius, radius)
 
     def showEvent(self, event):
         super().showEvent(event)
