@@ -30,8 +30,8 @@ except ImportError:
 
 from ui import theme
 
-from PySide6.QtCore import Qt, QRectF, QVariantAnimation
-from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter, QPen
+from PySide6.QtCore import Qt, QEasingCurve, QPropertyAnimation
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -138,19 +138,6 @@ class _MonitorCard(QWidget):
         self._on_pick = on_pick
         self._index = index
 
-        # Pulse rings emanate from the OUTSIDE of the card. Driven by one
-        # looping animation that repaints the whole scrim window; the
-        # rings themselves are drawn in paintEvent around the card's live
-        # geometry (see _RING_COUNT / _RING_MAX_GROW below).
-        self._pulse_phase = 0.0
-        self._pulse = QVariantAnimation(self)
-        self._pulse.setStartValue(0.0)
-        self._pulse.setEndValue(1.0)
-        self._pulse.setDuration(1800)
-        self._pulse.setLoopCount(-1)
-        self._pulse.valueChanged.connect(self._on_pulse)
-        self._pulse.start()
-
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -172,17 +159,34 @@ class _MonitorCard(QWidget):
         c.addWidget(sub)
         # Center the card without letting it stretch to the scrim width.
         outer.addStretch(1)
+        # The pulse is now a soft WHITE BLUR that breathes around the
+        # card -- an animated drop-shadow glow (offset 0), no hard edge
+        # lines. Radius eases up and back down for a smooth loop.
+        self._glow = QGraphicsDropShadowEffect(self)
+        self._glow.setColor(QColor(255, 255, 255, 210))
+        self._glow.setOffset(0, 0)
+        self._glow.setBlurRadius(24)
+        card.setGraphicsEffect(self._glow)
+        self._pulse = QPropertyAnimation(self._glow, b"blurRadius", self)
+        self._pulse.setDuration(1800)
+        self._pulse.setLoopCount(-1)
+        self._pulse.setEasingCurve(QEasingCurve.InOutSine)
+        self._pulse.setKeyValueAt(0.0, 22)
+        self._pulse.setKeyValueAt(0.5, 60)
+        self._pulse.setKeyValueAt(1.0, 22)
+        self._pulse.start()
+
         self._card = card
         outer.addWidget(card, alignment=Qt.AlignHCenter)
         outer.addStretch(1)
 
         self.setStyleSheet(f"""
             QFrame#monitorCard {{
-                background: {COLORS.bg_surface};
-                border: 2px solid {COLORS.border_strong};
+                background: #0e0e0e;
+                border: 1px solid {COLORS.border};
                 border-radius: {RADII.lg}px;
             }}
-            QFrame#monitorCard:hover {{ border-color: {COLORS.accent}; }}
+            QFrame#monitorCard:hover {{ border-color: {COLORS.border_strong}; }}
             QLabel {{ font-family: "{TYPE.family}"; color: {COLORS.text_primary}; }}
             QLabel#monitorTitle {{
                 font-size: 15pt; font-weight: {TYPE.weight_semibold};
@@ -193,34 +197,13 @@ class _MonitorCard(QWidget):
         """)
         self.setGeometry(screen.geometry())  # cover the whole monitor
 
-    _RING_COUNT = 3
-    _RING_MAX_GROW = 46      # px the outermost ring expands past the card edge
-    _RING_OPACITY = 0.5
-
-    def _on_pulse(self, value):
-        self._pulse_phase = float(value)
-        self.update()
-
     def paintEvent(self, event):
-        # Scrim (~80% black), then pulse rings around the OUTSIDE of the
-        # card. Alpha is explicit -- Qt reads an 8-digit hex as #AARRGGBB,
-        # so COLORS.scrim "#00000099" would be fully transparent.
+        # Just the scrim (~85% black). The pulse is the card's animated
+        # white-glow drop shadow, not painted here. Alpha is explicit --
+        # Qt reads an 8-digit hex as #AARRGGBB, so COLORS.scrim
+        # "#00000099" would be fully transparent.
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 205))
-
-        base = QRectF(self._card.geometry())  # card rect in window coords
-        p.setBrush(Qt.NoBrush)
-        for i in range(self._RING_COUNT):
-            phase = (self._pulse_phase + i / self._RING_COUNT) % 1.0
-            eased = 1.0 - (1.0 - phase) ** 2   # brisk out, gentle settle
-            grow = eased * self._RING_MAX_GROW
-            ring = QColor(COLORS.accent)
-            ring.setAlphaF(self._RING_OPACITY * (1.0 - phase))
-            p.setPen(QPen(ring, 2))
-            rect = base.adjusted(-grow, -grow, grow, grow)
-            radius = RADII.lg + grow
-            p.drawRoundedRect(rect, radius, radius)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 220))
 
     def showEvent(self, event):
         super().showEvent(event)
