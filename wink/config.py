@@ -35,6 +35,15 @@ DEFAULT_CONFIG = {
     # single-GPU setups this matches the order Windows/Qt list the
     # displays in.
     "capture_monitor": 0,
+    # Monitor-picker glow tuning (see animations.GlowLayer). All live-
+    # tunable from the picker's slider panel; stored here so a tuned
+    # look survives restarts.
+    "glow_range": 1.6,
+    "glow_speed": 1.0,
+    "glow_size_variation": 0.4,
+    "glow_shape_variation": 0.5,
+    "glow_opacity": 0.85,
+    "glow_acceleration": 2.0,
     "anki_field": "Video",
     "anki_poster_field": "VideoPoster",
     "anki_picture_field": "Picture",

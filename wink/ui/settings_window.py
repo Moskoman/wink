@@ -29,12 +29,13 @@ except ImportError:
     from ui.design_tokens import COLORS, RADII, SHADOWS, SPACING, TYPE
 
 from ui import theme
-from ui.animations import BreathingGlow
+from ui.animations import GlowLayer
 
-from PySide6.QtCore import Qt, QEasingCurve, QPropertyAnimation
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication,
+    QSlider,
     QCheckBox,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -128,22 +129,37 @@ class HotkeyButton(QPushButton):
 
 
 class _MonitorCard(QWidget):
-    """Full-screen dark scrim over one monitor with a pulsing card
-    centered on top. Clicking the card picks that monitor; Esc cancels."""
+    """Full-screen dark scrim over one monitor with an organically
+    glowing card centered on top. Clicking the card picks that monitor;
+    Esc cancels. When show_controls is set (the primary monitor only),
+    a slider panel below the card live-tunes the glow and writes the
+    values back into cfg."""
 
-    def __init__(self, index: int, screen, on_pick):
+    # Slider ranges: (config_key, glow_param, label, lo, hi)
+    GLOW_SLIDERS = (
+        ("glow_range", "glow_range", "Range", 1.0, 2.5),
+        ("glow_speed", "glow_speed", "Speed", 0.2, 3.0),
+        ("glow_size_variation", "size_variation", "Size variation", 0.0, 1.0),
+        ("glow_shape_variation", "shape_variation", "Shape variation", 0.0, 1.0),
+        ("glow_opacity", "opacity", "Opacity", 0.1, 1.0),
+        ("glow_acceleration", "acceleration", "Acceleration", 1.0, 4.0),
+    )
+    GLOW_MARGIN = 160  # px of blob/blur room reserved around the card
+
+    def __init__(self, index: int, screen, on_pick, cfg=None, show_controls=False):
         super().__init__()
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.StrongFocus)
         self._on_pick = on_pick
         self._index = index
+        self._cfg = cfg if cfg is not None else {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
         card = QFrame(objectName="monitorCard")
-        card.setMinimumWidth(255)  # ~25% smaller; min not fixed so text never clips
+        card.setMinimumWidth(255)
         card.setCursor(Qt.PointingHandCursor)
         card.mousePressEvent = (
             lambda e: self._on_pick(self._index) if e.button() == Qt.LeftButton else None
@@ -151,23 +167,33 @@ class _MonitorCard(QWidget):
         c = QVBoxLayout(card)
         c.setContentsMargins(SPACING.space_5, SPACING.space_4, SPACING.space_5, SPACING.space_4)
         c.setSpacing(SPACING.space_2)
-
         title = QLabel("Capture this monitor.", objectName="monitorTitle")
         title.setAlignment(Qt.AlignCenter)
         sub = QLabel("Esc to cancel", objectName="monitorHint")
         sub.setAlignment(Qt.AlignCenter)
         c.addWidget(title)
         c.addWidget(sub)
-        # Center the card without letting it stretch to the scrim width.
-        outer.addStretch(1)
-        # The pulse is a strong WHITE BLUR that breathes ORGANICALLY
-        # around the card -- radius, opacity, offset and timing all
-        # re-randomized every breath (see animations.BreathingGlow), so
-        # it never loops mechanically. strength>1 makes it louder.
-        self._glow = BreathingGlow(card, color="#ffffff", strength=1.35, parent=self)
 
         self._card = card
+
+        # Organic morphing blob glow BEHIND the card, sized a margin
+        # larger so the blob + blur have room. Positioned in showEvent
+        # once the card's real geometry is known.
+        self._glow = GlowLayer(
+            self, color="#ffffff",
+            glow_range=float(self._cfg.get("glow_range", 1.6)),
+            glow_speed=float(self._cfg.get("glow_speed", 1.0)),
+            size_variation=float(self._cfg.get("glow_size_variation", 0.4)),
+            shape_variation=float(self._cfg.get("glow_shape_variation", 0.5)),
+            opacity=float(self._cfg.get("glow_opacity", 0.85)),
+            acceleration=float(self._cfg.get("glow_acceleration", 2.0)),
+        )
+
+        outer.addStretch(1)
         outer.addWidget(card, alignment=Qt.AlignHCenter)
+        if show_controls:
+            outer.addSpacing(SPACING.space_5)
+            outer.addWidget(self._build_glow_panel(), alignment=Qt.AlignHCenter)
         outer.addStretch(1)
 
         self.setStyleSheet(f"""
@@ -177,33 +203,89 @@ class _MonitorCard(QWidget):
                 border-radius: {RADII.lg}px;
             }}
             QFrame#monitorCard:hover {{ border-color: {COLORS.border_strong}; }}
-            QLabel {{ font-family: "{TYPE.family}"; color: {COLORS.text_primary}; }}
-            QLabel#monitorTitle {{
-                font-size: 15pt; font-weight: {TYPE.weight_semibold};
+            QFrame#glowPanel {{
+                background: rgba(20, 20, 20, 200);
+                border: 1px solid {COLORS.border};
+                border-radius: {RADII.md}px;
             }}
+            QLabel {{ font-family: "{TYPE.family}"; color: {COLORS.text_primary}; }}
+            QLabel#monitorTitle {{ font-size: 15pt; font-weight: {TYPE.weight_semibold}; }}
             QLabel#monitorHint {{
                 font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary};
             }}
+            QLabel#glowLabel {{ font-size: {TYPE.size_caption}pt; color: {COLORS.text_secondary}; }}
+            QLabel#glowVal {{ font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary}; }}
+            QSlider::groove:horizontal {{
+                height: 3px; background: {COLORS.border_strong}; border-radius: 2px;
+            }}
+            QSlider::handle:horizontal {{
+                width: 12px; height: 12px; margin: -5px 0; border-radius: 6px;
+                background: {COLORS.accent};
+            }}
+            QSlider::sub-page:horizontal {{ background: {COLORS.text_secondary}; border-radius: 2px; }}
         """)
-        self.setGeometry(screen.geometry())  # cover the whole monitor
+        self.setGeometry(screen.geometry())
+
+    def _build_glow_panel(self) -> QFrame:
+        panel = QFrame(objectName="glowPanel")
+        panel.setFixedWidth(320)
+        # Clicking the panel must NOT pick the monitor.
+        panel.mousePressEvent = lambda e: e.accept()
+        grid = QVBoxLayout(panel)
+        grid.setContentsMargins(SPACING.space_4, SPACING.space_3, SPACING.space_4, SPACING.space_3)
+        grid.setSpacing(SPACING.space_2)
+        grid.addWidget(QLabel("GLOW", objectName="glowLabel"))
+        self._val_labels = {}
+        for cfg_key, param, label, lo, hi in self.GLOW_SLIDERS:
+            row = QHBoxLayout()
+            row.setSpacing(SPACING.space_2)
+            name = QLabel(label, objectName="glowLabel")
+            name.setFixedWidth(96)
+            row.addWidget(name)
+            sld = QSlider(Qt.Horizontal)
+            sld.setRange(0, 100)
+            cur = float(self._cfg.get(cfg_key, lo))
+            sld.setValue(int(round((cur - lo) / (hi - lo) * 100)))
+            val = QLabel(f"{cur:.2f}", objectName="glowVal")
+            val.setFixedWidth(34)
+            self._val_labels[cfg_key] = (val, lo, hi)
+            sld.valueChanged.connect(
+                lambda v, k=cfg_key, pr=param, a=lo, b=hi: self._on_glow_slider(k, pr, a, b, v)
+            )
+            row.addWidget(sld, stretch=1)
+            row.addWidget(val)
+            grid.addLayout(row)
+        return panel
+
+    def _on_glow_slider(self, cfg_key, param, lo, hi, v):
+        value = lo + (hi - lo) * v / 100.0
+        self._glow.set_param(param, value)
+        self._cfg[cfg_key] = round(value, 3)  # written back for Save to persist
+        lbl, _, _ = self._val_labels[cfg_key]
+        lbl.setText(f"{value:.2f}")
+
+    def _position_glow(self):
+        g = self._card.geometry()
+        m = self.GLOW_MARGIN
+        self._glow.setGeometry(g.x() - m, g.y() - m, g.width() + 2 * m, g.height() + 2 * m)
+        self._glow.lower()          # behind the card
+        self._card.raise_()
 
     def paintEvent(self, event):
-        # Just the scrim (~85% black). The pulse is the card's animated
-        # white-glow drop shadow, not painted here. Alpha is explicit --
-        # Qt reads an 8-digit hex as #AARRGGBB, so COLORS.scrim
-        # "#00000099" would be fully transparent.
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 220))
+        p.fillRect(self.rect(), QColor(0, 0, 0, 220))  # ~85% black scrim
 
     def showEvent(self, event):
         super().showEvent(event)
-        # Force our window to the foreground and capture the keyboard, so
-        # Esc/clicks land here instead of leaking to whatever app (e.g.
-        # Photoshop) was focused when the picker opened.
+        self._position_glow()
         self.raise_()
         self.activateWindow()
         self.setFocus()
         self.grabKeyboard()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_glow()
 
     def close(self):
         self.releaseKeyboard()
@@ -211,7 +293,7 @@ class _MonitorCard(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
-            self._on_pick(None)  # cancel
+            self._on_pick(None)
         else:
             super().keyPressEvent(event)
 
@@ -223,10 +305,10 @@ class MonitorPicker:
     always called exactly once with the chosen index, or None if
     cancelled -- so the caller can restore whatever it hid."""
 
-    def __init__(self, on_done):
+    def __init__(self, on_done, cfg=None):
         self._on_done = on_done
         self._cards = [
-            _MonitorCard(i, screen, self._pick)
+            _MonitorCard(i, screen, self._pick, cfg=cfg, show_controls=(i == 0))
             for i, screen in enumerate(QGuiApplication.screens())
         ]
         for card in self._cards:
@@ -469,7 +551,7 @@ class SettingsWindow(QWidget):
         # events to the picker's own top-level windows, and compete with
         # them for z-order. Hidden, it can't do either.
         self.hide()
-        self._picker = MonitorPicker(self._on_monitor_done)
+        self._picker = MonitorPicker(self._on_monitor_done, cfg=self._cfg)
 
     def _on_monitor_done(self, index):
         if index is not None:
@@ -493,6 +575,12 @@ class SettingsWindow(QWidget):
         new_cfg["lookback_days"] = self._spin_lookback.value()
         new_cfg["max_record_seconds"] = self._spin_max.value()
         new_cfg["capture_monitor"] = self._capture_monitor
+        # Glow params were tuned live in the picker and written into
+        # self._cfg; carry them through.
+        for _k in ("glow_range", "glow_speed", "glow_size_variation",
+                   "glow_shape_variation", "glow_opacity", "glow_acceleration"):
+            if _k in self._cfg:
+                new_cfg[_k] = self._cfg[_k]
         if self._on_saved is not None:
             self._on_saved(new_cfg)
         self.close()

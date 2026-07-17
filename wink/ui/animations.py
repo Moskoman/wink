@@ -16,13 +16,19 @@ screen hand-rolling its own animation setup):
   BreathingGlow -- an organic, never-looping white glow around any
                   widget: radius/opacity/offset/timing all re-randomized
                   every breath so it feels alive, not mechanical.
+  GlowLayer     -- an organic morphing BLOB glow: a soft-blurred shape
+                  whose outline wobbles (real shape variation, not just
+                  size), with six live-tunable parameters (range, speed,
+                  size/shape variation, opacity, acceleration).
 """
 
+import math
 import random
+import time
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, QVariantAnimation, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QRadialGradient
-from PySide6.QtWidgets import QGraphicsDropShadowEffect, QLabel, QWidget
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QRadialGradient
+from PySide6.QtWidgets import QGraphicsBlurEffect, QGraphicsDropShadowEffect, QLabel, QWidget
 
 try:
     from ui.design_tokens import COLORS, MOTION
@@ -491,3 +497,143 @@ class BreathingGlow(QObject):
         c = QColor(self._base)
         c.setAlpha(int(max(0, min(255, st["a"]))))
         self._effect.setColor(c)
+
+
+def _blob_path(points) -> QPainterPath:
+    """A smooth CLOSED curve through `points` via Catmull-Rom -> cubic
+    Bezier, so the blob outline is round and organic rather than a
+    polygon. points: list of (x, y), at least 3."""
+    path = QPainterPath()
+    n = len(points)
+    if n < 3:
+        return path
+    path.moveTo(*points[0])
+    for i in range(n):
+        p0 = points[(i - 1) % n]
+        p1 = points[i]
+        p2 = points[(i + 1) % n]
+        p3 = points[(i + 2) % n]
+        # Catmull-Rom -> Bezier control points (tension 1/6).
+        c1 = (p1[0] + (p2[0] - p0[0]) / 6.0, p1[1] + (p2[1] - p0[1]) / 6.0)
+        c2 = (p2[0] - (p3[0] - p1[0]) / 6.0, p2[1] - (p3[1] - p1[1]) / 6.0)
+        path.cubicTo(c1[0], c1[1], c2[0], c2[1], p2[0], p2[1])
+    path.closeSubpath()
+    return path
+
+
+class GlowLayer(QWidget):
+    """An organic, morphing BLOB glow behind a widget -- the upgrade the
+    plain drop-shadow couldn't give: the glow's SHAPE changes over time,
+    not just its size. A soft white blob is painted from control points
+    arranged in a ring, each point's radius wobbling on its own pair of
+    sine waves (independent frequencies + random phases), so the
+    silhouette wanders like the reference blobs. A QGraphicsBlurEffect
+    softens it into a glow. Everything is a continuous function of time
+    built from incommensurate sines, so it never exactly repeats.
+
+    Six live-tunable parameters (all settable any time via set_param):
+      glow_range        1.0-2.5  how much bigger the blob gets at its
+                                 fullest vs its smallest (the breath depth)
+      glow_speed        0.2-3.0  overall rate of breathing + morphing
+      size_variation    0.0-1.0  how much the breath PEAK drifts breath
+                                 to breath (irregular size)
+      shape_variation   0.0-1.0  amplitude of the per-point wobble -- the
+                                 blob-iness; 0 = near-circle, 1 = very amoeba
+      opacity           0.0-1.0  peak alpha of the white fill
+      acceleration      1.0-4.0  easing sharpness of the breath (1 = linear
+                                 glide, higher = quick surge then hold)
+
+    Place it behind the target widget (same parent, lowered) and keep
+    its geometry a margin larger than the target -- see the monitor
+    picker for the wiring.
+    """
+
+    PARAMS = ("glow_range", "glow_speed", "size_variation",
+              "shape_variation", "opacity", "acceleration")
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        color: str = "#ffffff",
+        points: int = 9,
+        blur: float = 32.0,
+        glow_range: float = 1.6,
+        glow_speed: float = 1.0,
+        size_variation: float = 0.4,
+        shape_variation: float = 0.5,
+        opacity: float = 0.85,
+        acceleration: float = 2.0,
+    ):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self._color = QColor(color)
+        self._n = max(3, points)
+
+        self.glow_range = glow_range
+        self.glow_speed = glow_speed
+        self.size_variation = size_variation
+        self.shape_variation = shape_variation
+        self.opacity = opacity
+        self.acceleration = acceleration
+
+        # Per-point wobble: two sine waves each, with random incommensurate
+        # frequencies and phases -> organic, non-repeating morph.
+        rnd = random.Random()
+        self._f1 = [rnd.uniform(0.5, 1.3) for _ in range(self._n)]
+        self._f2 = [rnd.uniform(1.7, 2.9) for _ in range(self._n)]
+        self._p1 = [rnd.uniform(0, 2 * math.pi) for _ in range(self._n)]
+        self._p2 = [rnd.uniform(0, 2 * math.pi) for _ in range(self._n)]
+        self._breath_phase = rnd.uniform(0, 2 * math.pi)
+
+        blur_fx = QGraphicsBlurEffect(self)
+        blur_fx.setBlurRadius(blur)
+        self.setGraphicsEffect(blur_fx)
+
+        self._t0 = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.update)
+        self._timer.start(33)  # ~30fps
+
+    def set_param(self, name: str, value: float):
+        if name in self.PARAMS:
+            setattr(self, name, float(value))
+
+    def _ease(self, b: float) -> float:
+        """Symmetric easing controlled by acceleration: 1 = linear,
+        higher = the breath surges toward its extremes then eases."""
+        a = self.acceleration
+        if a <= 1.0:
+            return b
+        ba, ia = b ** a, (1.0 - b) ** a
+        return ba / (ba + ia) if (ba + ia) else b
+
+    def paintEvent(self, event):
+        t = (time.monotonic() - self._t0) * self.glow_speed
+
+        # Breath 0..1 from two incommensurate sines -> irregular, never
+        # a clean loop. size_variation slowly modulates the peak depth.
+        raw = 0.6 * math.sin(t * 1.0 + self._breath_phase) + 0.4 * math.sin(t * 0.53 + 1.7)
+        b = max(0.0, min(1.0, 0.5 * (1.0 + raw)))
+        peak = 1.0 - self.size_variation * 0.5 * (0.5 * (1.0 + math.sin(t * 0.21)))
+        scale = 1.0 + (self.glow_range - 1.0) * self._ease(b) * peak
+
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        # Base radius sized so the fullest blob still fits with blur room.
+        base = min(self.width(), self.height()) / 2.0 / (self.glow_range * 1.35)
+
+        pts = []
+        for i in range(self._n):
+            ang = 2.0 * math.pi * i / self._n
+            wob = (0.6 * math.sin(self._f1[i] * t + self._p1[i])
+                   + 0.4 * math.sin(self._f2[i] * t + self._p2[i]))
+            r = base * scale * (1.0 + self.shape_variation * 0.55 * wob)
+            pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+
+        col = QColor(self._color)
+        col.setAlphaF(max(0.0, min(1.0, self.opacity * (0.8 + 0.2 * b))))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawPath(_blob_path(pts))
