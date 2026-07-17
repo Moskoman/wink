@@ -550,6 +550,9 @@ class GlowLayer(QWidget):
       acceleration      1.0-4.0  easing sharpness of the breath (1 = linear
                                  glide, higher = quick surge then hold)
 
+    Pass the same `seed` and `t0` to several GlowLayers to run the exact
+    same animation on all of them (e.g. one glow per monitor, in sync).
+
     Place it behind the target widget (same parent, lowered) and keep
     its geometry a margin larger than the target -- see the monitor
     picker for the wiring.
@@ -571,6 +574,8 @@ class GlowLayer(QWidget):
         shape_variation: float = 0.5,
         opacity: float = 0.85,
         acceleration: float = 2.0,
+        seed: int | None = None,
+        t0: float | None = None,
     ):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -595,8 +600,11 @@ class GlowLayer(QWidget):
         self.acceleration = acceleration
 
         # Per-point wobble: two sine waves each, with random incommensurate
-        # frequencies and phases -> organic, non-repeating morph.
-        rnd = random.Random()
+        # frequencies and phases -> organic, non-repeating morph. A shared
+        # `seed` makes multiple GlowLayers pick the SAME wobble, so they
+        # animate identically (see the monitor picker syncing every
+        # monitor's glow).
+        rnd = random.Random(seed)
         self._f1 = [rnd.uniform(0.5, 1.3) for _ in range(self._n)]
         self._f2 = [rnd.uniform(1.7, 2.9) for _ in range(self._n)]
         self._p1 = [rnd.uniform(0, 2 * math.pi) for _ in range(self._n)]
@@ -607,7 +615,10 @@ class GlowLayer(QWidget):
         blur_fx.setBlurRadius(blur)
         self.setGraphicsEffect(blur_fx)
 
-        self._t0 = time.monotonic()
+        # Shared `t0` gives every synced layer the same time origin; each
+        # paint is a pure function of wall-clock time, so they stay in
+        # lockstep regardless of when their individual timers tick.
+        self._t0 = t0 if t0 is not None else time.monotonic()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.update)
         self._timer.start(33)  # ~30fps

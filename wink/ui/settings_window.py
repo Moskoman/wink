@@ -20,7 +20,9 @@ Hotkey capture: click a combo button, press the new combination, done
 """
 
 import os
+import random
 import sys
+import time
 
 try:
     from ui.design_tokens import COLORS, RADII, SHADOWS, SPACING, TYPE
@@ -147,7 +149,8 @@ class _MonitorCard(QWidget):
     )
     GLOW_MARGIN = 220  # px of blob/blur room reserved around the card
 
-    def __init__(self, index: int, screen, on_pick, cfg=None, show_controls=False):
+    def __init__(self, index: int, screen, on_pick, cfg=None, show_controls=False,
+                 seed=None, t0=None, on_param=None):
         super().__init__()
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -155,6 +158,7 @@ class _MonitorCard(QWidget):
         self._on_pick = on_pick
         self._index = index
         self._cfg = cfg if cfg is not None else {}
+        self._on_param = on_param  # broadcast a slider change to every glow
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -181,7 +185,7 @@ class _MonitorCard(QWidget):
         # larger so the blob + blur have room. Positioned in showEvent
         # once the card's real geometry is known.
         self._glow = GlowLayer(
-            self, color="#ffffff",
+            self, color="#ffffff", seed=seed, t0=t0,
             glow_size=float(self._cfg.get("glow_size", 1.0)),
             glow_range=float(self._cfg.get("glow_range", 1.6)),
             glow_speed=float(self._cfg.get("glow_speed", 1.0)),
@@ -265,6 +269,8 @@ class _MonitorCard(QWidget):
         self._cfg[cfg_key] = round(value, 3)  # written back for Save to persist
         lbl, _, _ = self._val_labels[cfg_key]
         lbl.setText(f"{value:.2f}")
+        if self._on_param is not None:
+            self._on_param(param, value)  # keep every monitor's glow in sync
 
     def _position_glow(self):
         # Glow layer covers the WHOLE window (unlimited blur/blob room),
@@ -313,12 +319,21 @@ class MonitorPicker:
 
     def __init__(self, on_done, cfg=None):
         self._on_done = on_done
+        # One seed + one time origin shared by every card, so all
+        # monitors run the identical glow animation, perfectly in sync.
+        seed = random.randrange(1 << 30)
+        t0 = time.monotonic()
         self._cards = [
-            _MonitorCard(i, screen, self._pick, cfg=cfg, show_controls=(i == 0))
+            _MonitorCard(i, screen, self._pick, cfg=cfg, show_controls=(i == 0),
+                         seed=seed, t0=t0, on_param=self._broadcast_param)
             for i, screen in enumerate(QGuiApplication.screens())
         ]
         for card in self._cards:
             card.show()
+
+    def _broadcast_param(self, param, value):
+        for card in self._cards:
+            card._glow.set_param(param, value)
 
     def _pick(self, index):
         for card in self._cards:
