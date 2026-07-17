@@ -94,11 +94,6 @@ STATUS_TEXT = {
     "recording": "Recording video...",
     "processing": "Processing...",
 }
-SUBTITLE_TEXT = {
-    "idle": "",
-    "recording": "",  # the release hint lives on the recording page itself
-    "processing": "Almost there",
-}
 # Demo/placeholder state colors -- same caveat as shell_skeleton.py:
 # promoted into design_tokens once the palette pass approves them.
 STATE_COLOR = {
@@ -182,7 +177,7 @@ class MainWindow(QWidget):
         self._state = "idle"
         self._last_capture_type = "video"
         self._saved_word = ""
-        self._activity: list[tuple[str, float]] = []
+        self._activity: list[dict] = []
         self._rec_started = 0.0
 
         self._font = theme.load_fonts()
@@ -214,7 +209,7 @@ class MainWindow(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("Wink")
-        self.resize(400, 560)
+        self.setFixedSize(400, 560)
 
         outer = QVBoxLayout(self)
         m = int(SHADOW_MARGIN)
@@ -281,21 +276,21 @@ class MainWindow(QWidget):
         lay.setContentsMargins(SPACING.space_5, SPACING.space_4, SPACING.space_5, SPACING.space_4)
         lay.setSpacing(SPACING.space_3)
         self._dot = PulseDot(color=COLORS.status_ready, dot_radius=8, max_scale=2.4,
-                             ring_opacity=0.28, soft_edges=True,
+                             ring_opacity=0.55, soft_edges=True,
                              period_ms=MOTION.duration_slow * 5, pulsing=True)
         lay.addWidget(self._dot)
         col = QVBoxLayout()
         col.setSpacing(2)
         self._status_label = TypingLabel(STATUS_TEXT["idle"])
         self._status_label.setObjectName("statusTitle")
-        self._subtitle = QLabel(SUBTITLE_TEXT["idle"], objectName="statusSubtitle")
-        self._subtitle.setVisible(bool(SUBTITLE_TEXT["idle"]))
         col.addWidget(self._status_label)
-        col.addWidget(self._subtitle)
         # Recording strip (ref image 2): a tiny waveform + timer tucked
         # under the title. Recording changes ONLY this title section --
         # Last Edited Card and Recent Activity stay right where they are.
         self._rec_strip = QFrame(objectName="recStrip")
+        self._rec_strip.setFixedHeight(20)  # slot is ALWAYS reserved --
+        # only its children toggle, so the header (and the window) never
+        # changes size between states.
         strip = QHBoxLayout(self._rec_strip)
         strip.setContentsMargins(0, 2, 0, 0)
         strip.setSpacing(SPACING.space_2)
@@ -305,7 +300,8 @@ class MainWindow(QWidget):
         self._timer_label = QLabel("00:00:00", objectName="miniTimer")
         strip.addWidget(self._timer_label)
         strip.addStretch(1)
-        self._rec_strip.setVisible(False)
+        self._mini_wave.setVisible(False)
+        self._timer_label.setVisible(False)
         col.addWidget(self._rec_strip)
         lay.addLayout(col)
         lay.addStretch(1)
@@ -448,19 +444,17 @@ class MainWindow(QWidget):
         if state == "recording":
             self._saved_timer.stop()
             self._dot.transition_color(STATE_COLOR["recording"])
-            self._status_label.set_text_animated("Recording...")
-            self._set_subtitle("")
+            self._status_label.set_text_animated("Recording", ellipsis=True)
             self._rec_started = time.monotonic()
             self._timer_label.setText("00:00:00")
             self._rec_timer.start()
             self._mini_wave.reset()
             self._mini_wave.start()
-            self._rec_strip.setVisible(True)
+            self._set_strip_visible(True)
             self._stack.setCurrentIndex(0)
         elif state == "processing":
             self._dot.transition_color(STATE_COLOR["processing"])
-            self._status_label.set_text_animated("Processing...")
-            self._set_subtitle("Almost there")
+            self._status_label.set_text_animated("Processing", ellipsis=True)
             self._rec_timer.stop()
             self._mini_wave.stop()
         elif state == "idle":
@@ -475,24 +469,23 @@ class MainWindow(QWidget):
             self._status_label.set_text_instant(STATUS_TEXT["idle"])
         else:
             self._status_label.set_text_animated(STATUS_TEXT["idle"])
-        self._set_subtitle(SUBTITLE_TEXT["idle"])
+        self._status_label.setToolTip("")
         self._rec_timer.stop()
         self._mini_wave.reset()
-        self._rec_strip.setVisible(False)
+        self._set_strip_visible(False)
         self._stack.setCurrentIndex(0)
 
     def _enter_saved(self):
         noun = CAPTURE_NOUN.get(self._last_capture_type, "Capture")
         self._dot.transition_color(SUCCESS_COLOR)
         self._status_label.set_text_animated("Winked successfully")
-        self._set_subtitle("")
         self._rec_timer.stop()
         self._mini_wave.reset()
-        self._rec_strip.setVisible(False)
+        self._set_strip_visible(False)
         self._saved_title.setText(f"{noun} saved!")
         word = self._saved_word or "your card"
         self._saved_sub.setText(f'Added to “{word}”')
-        self._add_activity(f'{noun} added to “{word}”')
+        self._record_capture(word, self._last_capture_type, ok=True)
         self._stack.setCurrentIndex(1)
         self._saved_timer.start(SAVED_PAGE_MS)
 
@@ -500,9 +493,9 @@ class MainWindow(QWidget):
         if self._state == "idle":
             self._enter_idle()
 
-    def _set_subtitle(self, text: str):
-        self._subtitle.setText(text)
-        self._subtitle.setVisible(bool(text))
+    def _set_strip_visible(self, on: bool):
+        self._mini_wave.setVisible(on)
+        self._timer_label.setVisible(on)
 
     def _tick_recording(self):
         el = int(time.monotonic() - self._rec_started)
@@ -512,7 +505,7 @@ class MainWindow(QWidget):
         logger.info("UI error banner: %s", message)
         self._dot.transition_color(ERROR_COLOR)
         self._status_label.set_text_animated("Error")
-        self._set_subtitle((message or "")[:80])
+        self._status_label.setToolTip(message or "")
         self._error_timer.start(ERROR_DISPLAY_MS)
 
     def _clear_error(self):
@@ -593,8 +586,27 @@ class MainWindow(QWidget):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _add_activity(self, text: str):
-        self._activity.insert(0, (text, time.time()))
+    # One row per card: check + word + one icon per capture kind
+    # (screenshot/audio/video, mockup order). Icon color = item status:
+    # green ok, yellow failed-but-retryable, gray not-captured-by-design.
+    # A row containing any failed item is clickable to retry the insert.
+    ACTIVITY_KINDS = ("screenshot", "audio", "video")
+    ACTIVITY_ICON = {"screenshot": "camera", "audio": "speaker", "video": "play"}
+
+    def _record_capture(self, word: str, ctype: str, ok: bool = True):
+        word = word or "your card"
+        kinds = list(self.ACTIVITY_KINDS) if ctype == "everything" else [ctype]
+        group = next((g for g in self._activity if g["word"] == word), None)
+        if group is None:
+            group = {"word": word, "ts": time.time(),
+                     "items": {k: "absent" for k in self.ACTIVITY_KINDS}}
+        else:
+            self._activity.remove(group)
+        for k in kinds:
+            if k in group["items"]:
+                group["items"][k] = "ok" if ok else "failed"
+        group["ts"] = time.time()
+        self._activity.insert(0, group)
         del self._activity[4:]
         self._rebuild_activity()
 
@@ -603,17 +615,49 @@ class MainWindow(QWidget):
             item = self._activity_box.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        for text, ts in self._activity:
-            row = QFrame(objectName="activityRow")
-            h = QHBoxLayout(row)
-            h.setContentsMargins(SPACING.space_2, SPACING.space_1, SPACING.space_2, SPACING.space_1)
-            h.setSpacing(SPACING.space_2)
-            ic = QLabel()
-            ic.setPixmap(icons.pixmap("check_circle", 14, SUCCESS_COLOR))
-            h.addWidget(ic)
-            h.addWidget(QLabel(text, objectName="activityText"), stretch=1)
-            h.addWidget(QLabel(_rel_time(ts), objectName="activityTime"))
-            self._activity_box.addWidget(row)
+        for group in self._activity:
+            self._activity_box.addWidget(self._make_activity_row(group))
+
+    def _make_activity_row(self, group: dict) -> QFrame:
+        item_color = {"ok": SUCCESS_COLOR, "failed": ERROR_COLOR,
+                      "absent": COLORS.text_tertiary}
+        row = QFrame(objectName="activityRow")
+        h = QHBoxLayout(row)
+        h.setContentsMargins(SPACING.space_2, SPACING.space_1, SPACING.space_2, SPACING.space_1)
+        h.setSpacing(SPACING.space_2)
+        any_failed = "failed" in group["items"].values()
+        head = QLabel()
+        head.setPixmap(icons.pixmap("check_circle", 14,
+                                    ERROR_COLOR if any_failed else SUCCESS_COLOR))
+        h.addWidget(head)
+        h.addWidget(QLabel(group["word"], objectName="activityText"))
+        h.addSpacing(SPACING.space_1)
+        for kind in self.ACTIVITY_KINDS:
+            status = group["items"][kind]
+            k_ic = QLabel()
+            k_ic.setPixmap(icons.pixmap(self.ACTIVITY_ICON[kind], 13, item_color[status]))
+            k_ic.setToolTip(f"{kind}: {status}")
+            h.addWidget(k_ic)
+        h.addStretch(1)
+        h.addWidget(QLabel(_rel_time(group["ts"]), objectName="activityTime"))
+        if any_failed:
+            row.setCursor(Qt.PointingHandCursor)
+            row.setToolTip("Some items failed to insert -- click to retry")
+            row.mousePressEvent = lambda e, w=group["word"]: self._retry_group(w)
+        return row
+
+    def _retry_group(self, word: str):
+        """Retry failed inserts for this card. Real wiring goes through
+        pending_attachments' retry path once the wink.py integration
+        lands; for now the demo flips failed -> ok so the interaction
+        itself is testable."""
+        logger.info("Retry requested for card %r.", word)
+        group = next((g for g in self._activity if g["word"] == word), None)
+        if group:
+            for k, v in group["items"].items():
+                if v == "failed":
+                    group["items"][k] = "ok"
+            self._rebuild_activity()
 
     def _refresh_times(self):
         self._rebuild_activity()
@@ -688,7 +732,6 @@ class MainWindow(QWidget):
                 color: {C.text_secondary};
             }}
             QLabel#statusTitle {{ font-size: {T.size_title}pt; font-weight: {T.weight_semibold}; }}
-            QLabel#statusSubtitle {{ font-size: {T.size_caption}pt; color: {C.text_tertiary}; }}
             QLabel#sectionTitle {{
                 font-size: {T.size_caption}pt; font-weight: {T.weight_medium};
                 color: {C.text_secondary};
@@ -713,6 +756,7 @@ class MainWindow(QWidget):
                 border-radius: {R.sm}px;
             }}
             QLabel#activityText {{ font-size: {T.size_caption}pt; }}
+            QFrame#activityRow:hover {{ border-color: {C.border_strong}; }}
             QLabel#activityTime {{ font-size: {T.size_caption}pt; color: {C.text_tertiary}; }}
             QFrame#footer {{
                 background: {C.bg_titlebar}; border: none;
@@ -767,6 +811,7 @@ class MainWindow(QWidget):
 
         def sim_error():
             self.push_error("ffmpeg exited with code 1 -- see wink.log")
+            self._record_capture("食べる", "audio", ok=False)
 
         for label, fn in (("▶ rec", sim_record), ("■ save", sim_save), ("✗ error", sim_error)):
             b = QPushButton(label, objectName="demoBtn")
@@ -782,8 +827,8 @@ class MainWindow(QWidget):
             "modified": "5 seconds ago",
             "poster_bytes": None,
         })
-        self._add_activity('Screenshot added to “食べる”')
-        self._add_activity('Audio added to “食べる”')
+        self._record_capture("食べる", "screenshot")
+        self._record_capture("食べる", "audio")
 
 
 def main():

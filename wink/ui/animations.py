@@ -254,8 +254,17 @@ class TypingLabel(QLabel):
         self._on_done = None
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
+        # Animated trailing ellipsis ("Recording", "Recording.", ...):
+        # cycles 0-3 dots after typing finishes, when requested.
+        self._ellipsis = False
+        self._dots = 0
+        self._dots_timer = QTimer(self)
+        self._dots_timer.timeout.connect(self._tick_dots)
 
-    def set_text_animated(self, text: str, on_done=None):
+    def set_text_animated(self, text: str, on_done=None, ellipsis: bool = False):
+        self._dots_timer.stop()
+        self._dots = 0
+        self._ellipsis = ellipsis
         self._target = text
         self._on_done = on_done
         if self._shown:
@@ -268,6 +277,7 @@ class TypingLabel(QLabel):
     def set_text_instant(self, text: str):
         """Skip the animation entirely (initial layout, tests)."""
         self._timer.stop()
+        self._dots_timer.stop()
         self._mode = "idle"
         self._shown = self._target = text
         self.setText(text)
@@ -288,9 +298,15 @@ class TypingLabel(QLabel):
                 self._timer.stop()
                 self._mode = "idle"
                 self.setText(self._shown)  # drop the caret
+                if self._ellipsis:
+                    self._dots_timer.start(450)
                 if self._on_done is not None:
                     cb, self._on_done = self._on_done, None
                     cb()
+
+    def _tick_dots(self):
+        self._dots = (self._dots + 1) % 4
+        self.setText(self._shown + "." * self._dots)
 
 
 class WaveformBars(QWidget):

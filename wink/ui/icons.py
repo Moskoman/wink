@@ -12,7 +12,7 @@ polish, if ever needed), only this module changes -- callers just say
 icons.pixmap("refresh", 16, COLORS.text_secondary).
 
 Inventory: target, external_link, refresh, clock, check, check_circle,
-settings, help.
+settings, help, camera, speaker, play.
 """
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -125,6 +125,38 @@ def _help(p: QPainter, w: float, c: QColor):
     p.drawText(QRectF(0, 0, w, w * 0.98), Qt.AlignCenter, "?")
 
 
+def _camera(p: QPainter, w: float, c: QColor):
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(w * 0.15, w * 0.3, w * 0.7, w * 0.45), w * 0.08, w * 0.08)
+    p.drawPath(path)
+    p.drawLine(QPointF(w * 0.38, w * 0.3), QPointF(w * 0.44, w * 0.18))
+    p.drawLine(QPointF(w * 0.44, w * 0.18), QPointF(w * 0.58, w * 0.18))
+    p.drawLine(QPointF(w * 0.58, w * 0.18), QPointF(w * 0.64, w * 0.3))
+    p.drawEllipse(QPointF(w * 0.5, w * 0.52), w * 0.12, w * 0.12)
+
+
+def _speaker(p: QPainter, w: float, c: QColor):
+    path = QPainterPath()
+    path.moveTo(w * 0.2, w * 0.4)
+    path.lineTo(w * 0.33, w * 0.4)
+    path.lineTo(w * 0.5, w * 0.25)
+    path.lineTo(w * 0.5, w * 0.75)
+    path.lineTo(w * 0.33, w * 0.6)
+    path.lineTo(w * 0.2, w * 0.6)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawArc(QRectF(w * 0.42, w * 0.32, w * 0.36, w * 0.36), -60 * 16, 120 * 16)
+
+
+def _play(p: QPainter, w: float, c: QColor):
+    path = QPainterPath()
+    path.moveTo(w * 0.32, w * 0.24)
+    path.lineTo(w * 0.32, w * 0.76)
+    path.lineTo(w * 0.76, w * 0.5)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
 _PAINTERS = {
     "target": _target,
     "external_link": _external_link,
@@ -134,4 +166,7 @@ _PAINTERS = {
     "check_circle": _check_circle,
     "settings": _settings,
     "help": _help,
+    "camera": _camera,
+    "speaker": _speaker,
+    "play": _play,
 }
