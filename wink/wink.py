@@ -70,7 +70,7 @@ from window import WinkWindow
 # Auto-bumped by scripts/bump_version.py on every commit (see that
 # script's docstring) -- not meant to be hand-edited day to day, though
 # a deliberate manual jump is harmless if ever needed.
-__version__ = "0.238"
+__version__ = "0.239"
 
 _hotkey_lock = threading.Lock()
 
