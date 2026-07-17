@@ -63,11 +63,13 @@ class _Colors:
     text_secondary: str = "#a1a1a1"    # "Listening for shortcuts", nav labels, subtitles
     text_tertiary: str = "#6e6e6e"     # timestamps ("10s ago"), disabled, placeholders
 
-    # -- accent: pure white. The single "loudest" color in the UI --
-    # solid-white fills (Save button, checkmark circle, active status
-    # dot) with near-black content on top. Interactive fades step DOWN
-    # the ramp since there's nowhere brighter than white to go.
-    accent: str = "#ffffff"
+    # -- accent: just-off-white (#fafafa, ~2% down from pure white, per
+    # "tune down that white a tiny bit" -- easier on the eyes against
+    # near-black without reading as gray). The single "loudest" color in
+    # the UI -- solid fills (Save button, checkmark circle, active
+    # status dot) with near-black content on top. Interactive fades step
+    # DOWN the ramp since there's nowhere brighter to go.
+    accent: str = "#fafafa"
     accent_hover: str = "#e8e8e8"
     accent_pressed: str = "#d4d4d4"
     accent_text_on: str = "#121212"    # text/icons drawn ON a white fill
@@ -76,15 +78,13 @@ class _Colors:
     # are both white dots in the mockup -- differentiated by the label
     # text and (in Phase 4) a pulse animation on the recording dot,
     # not by hue.
-    status_ready: str = "#ffffff"
-    status_recording: str = "#ffffff"
-    # CHROMATIC EXCEPTIONS -- not present anywhere in the v2 mockup,
-    # kept only because these states exist in the app and pure
-    # monochrome gives a failure nothing to stand out with. Muted,
-    # desaturated tones so they whisper rather than clash. CONFIRM or
-    # strip these once the pending-queue/error designs exist (Phase 1).
+    status_ready: str = "#fafafa"
+    status_recording: str = "#fafafa"
+    # CHROMATIC EXCEPTIONS. Error red confirmed as a real decision
+    # ("Error color will be red" -- placeholder value, may be polished
+    # later); pending amber still awaiting its Phase 1 design.
     status_pending: str = "#d4b46a"    # pending re-insertion indicator (placement TBD)
-    status_error: str = "#d47a7a"      # failures, destructive actions
+    status_error: str = "#641111"      # failures, destructive actions
 
     # -- overlay scrim (e.g. a modal backdrop, if we add one later) --
     scrim: str = "#00000099"           # ~60% black
@@ -126,10 +126,13 @@ class _Typography:
     size_body: int = 13                # card titles, list item primary text, buttons
     size_caption: int = 11             # timestamps, secondary metadata lines, hints
 
-    weight_regular: int = 400          # brand sheet: Regular
-    weight_medium: int = 500           # brand sheet: Medium
-    weight_semibold: int = 600         # brand sheet: SemiBold
-    weight_bold: int = 700             # brand sheet: Bold
+    # Role mapping per the brand sheet's "Phase 4 -- Typography":
+    #   window titles -> SemiBold, section headers -> Medium,
+    #   body text -> Regular, recording timer -> Bold.
+    weight_regular: int = 400          # body text
+    weight_medium: int = 500           # section headers
+    weight_semibold: int = 600         # window titles
+    weight_bold: int = 700             # recording timer
 
     # Letter-spacing for the uppercase eyebrow labels (size_section) --
     # applied in points, since Qt's QFont.setLetterSpacing takes an
