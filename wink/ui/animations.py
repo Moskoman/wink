@@ -15,7 +15,7 @@ screen hand-rolling its own animation setup):
                   character, like an input field being edited.
 """
 
-from PySide6.QtCore import QPointF, QTimer, QVariantAnimation, Qt
+from PySide6.QtCore import QPointF, QRectF, QTimer, QVariantAnimation, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QRadialGradient
 from PySide6.QtWidgets import QLabel, QWidget
 
@@ -291,3 +291,75 @@ class TypingLabel(QLabel):
                 if self._on_done is not None:
                     cb, self._on_done = self._on_done, None
                     cb()
+
+
+class WaveformBars(QWidget):
+    """The recording screen's animated level bars -- a row of vertical
+    rounded bars whose heights drift smoothly toward ever-changing
+    random targets while running, reading as live audio without being
+    wired to a real level meter (matching the mockup, which shows a
+    stylized waveform, not actual audio data). The trailing bars are
+    dimmed, like the mockup's faded right edge.
+
+    start()/stop() -- stop freezes the bars in place (Processing),
+    reset() drops them back to a flat line.
+    """
+
+    def __init__(
+        self,
+        bar_count: int = 28,
+        color: str = COLORS.text_primary,
+        dim_color: str = COLORS.border_strong,
+        dim_after: float = 0.75,   # fraction of bars at full brightness
+        tick_ms: int = 60,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        import random
+
+        self._rand = random.Random()
+        self._count = bar_count
+        self._color = QColor(color)
+        self._dim_color = QColor(dim_color)
+        self._dim_after = dim_after
+        self._heights = [0.12] * bar_count   # current, 0..1
+        self._targets = [0.12] * bar_count
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.setInterval(tick_ms)
+        self.setMinimumHeight(48)
+
+    def start(self):
+        self._timer.start()
+
+    def stop(self):
+        self._timer.stop()
+
+    def reset(self):
+        self._timer.stop()
+        self._heights = [0.12] * self._count
+        self._targets = [0.12] * self._count
+        self.update()
+
+    def _tick(self):
+        for i in range(self._count):
+            # Occasionally pick a new target; always ease toward it.
+            if self._rand.random() < 0.3:
+                self._targets[i] = 0.15 + self._rand.random() * 0.85
+            self._heights[i] += (self._targets[i] - self._heights[i]) * 0.35
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        w, h = self.width(), self.height()
+        slot = w / self._count
+        bar_w = max(2.0, slot * 0.45)
+        bright_until = int(self._count * self._dim_after)
+        for i in range(self._count):
+            bh = max(bar_w, h * self._heights[i])
+            x = i * slot + (slot - bar_w) / 2
+            y = (h - bh) / 2
+            p.setBrush(self._color if i < bright_until else self._dim_color)
+            p.drawRoundedRect(QRectF(x, y, bar_w, bh), bar_w / 2, bar_w / 2)

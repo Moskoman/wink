@@ -25,7 +25,9 @@
     // extension version that only has the "python" debug type, change
     // "type" below from "debugpy" to "python".
     //
-    // Two configs: "Wink (dev)" runs the real (Tkinter) app; "Wink UI
+    // Configs: "Wink (dev)" runs the real (Tkinter) app; "Wink UI
+    // main window (dev)" runs the new PySide6 main window standalone
+    // with a demo driver strip (no Anki/Recorder needed); "Wink UI
     // skeleton (dev)" runs the Phase 0 PySide6 validation window from
     // wink/ui/shell_skeleton.py -- pick between them in the Run and
     // Debug panel's dropdown, then F5 runs whichever is selected.
@@ -37,6 +39,19 @@
             "request": "launch",
             "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "program": "${workspaceFolder}/wink/wink.py",
+            "cwd": "${workspaceFolder}/wink",
+            "env": {
+                "WINK_DEV": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "Wink UI main window (dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "program": "${workspaceFolder}/wink/ui/main_window.py",
             "cwd": "${workspaceFolder}/wink",
             "env": {
                 "WINK_DEV": "1"
