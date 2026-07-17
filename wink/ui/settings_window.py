@@ -145,6 +145,7 @@ class _MonitorCard(QWidget):
         outer.setAlignment(Qt.AlignCenter)
 
         card = QFrame(objectName="monitorCard")
+        card.setFixedWidth(320)
         card.setCursor(Qt.PointingHandCursor)
         card.mousePressEvent = (
             lambda e: self._on_pick(self._index) if e.button() == Qt.LeftButton else None
@@ -167,7 +168,7 @@ class _MonitorCard(QWidget):
         sub.setAlignment(Qt.AlignCenter)
         c.addWidget(title)
         c.addWidget(sub)
-        outer.addWidget(card)
+        outer.addWidget(card, alignment=Qt.AlignCenter)
 
         self.setStyleSheet(f"""
             QFrame#monitorCard {{
