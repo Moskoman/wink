@@ -47,6 +47,20 @@
             "justMyCode": true
         },
         {
+            "name": "Wink onboarding (dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "program": "${workspaceFolder}/wink/wink.py",
+            "cwd": "${workspaceFolder}/wink",
+            "env": {
+                "WINK_DEV": "1",
+                "WINK_ONBOARDING": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
             "name": "Wink UI main window (dev)",
             "type": "debugpy",
             "request": "launch",

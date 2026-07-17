@@ -58,6 +58,9 @@ DEFAULT_CONFIG = {
     # behavior change, not obviously wanted by everyone the way close/
     # minimize-to-tray are.
     "always_on_top": False,
+    # Set True once first-run onboarding finishes; when False
+    # (a fresh config), the app opens straight into onboarding.
+    "onboarding_complete": False,
 }
 
 # Guards concurrent access to config.json -- the settings dialog saves on

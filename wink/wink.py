@@ -70,7 +70,7 @@ from window import WinkWindow
 # Auto-bumped by scripts/bump_version.py on every commit (see that
 # script's docstring) -- not meant to be hand-edited day to day, though
 # a deliberate manual jump is harmless if ever needed.
-__version__ = "0.246"
+__version__ = "0.247"
 
 _hotkey_lock = threading.Lock()
 
@@ -250,6 +250,17 @@ def main():
 
     register_hotkeys(cfg, recorder, logger)
     window.refresh_last_card(cfg)
+
+    # First run (or WINK_ONBOARDING=1 to force it) -> open straight into
+    # onboarding inside the same window; persist config when it finishes.
+    force_onboarding = os.environ.get("WINK_ONBOARDING") == "1"
+    if use_new_ui and (force_onboarding or not cfg.get("onboarding_complete")):
+        def _onboarding_finished(new_cfg):
+            config.save_config(new_cfg)
+            recorder.cfg = new_cfg
+            register_hotkeys(new_cfg, recorder, logger)
+            logger.info("Onboarding complete -- config saved.")
+        window.start_onboarding(on_finished=_onboarding_finished)
 
     # Now that window exists, start listening for a second launch asking
     # this instance to come to front (see single_instance.py's docstring).

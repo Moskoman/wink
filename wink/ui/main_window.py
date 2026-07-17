@@ -264,6 +264,38 @@ class MainWindow(QWidget):
         lay.addWidget(self._build_footer())
         return page
 
+    # -- onboarding ---------------------------------------------------------
+
+    def start_onboarding(self, on_finished=None):
+        """Build the onboarding flow into the shared shell and show it.
+        on_finished(cfg) is called after the seamless hand-off completes
+        (wink.py persists the config + onboarding_complete there)."""
+        from ui.onboarding.flow import OnboardingFlow
+        from ui.onboarding.steps import (
+            AnkiStep, DoneStep, FieldsStep, MonitorStep, NoteTypeStep,
+            ShortcutsStep, WelcomeStep,
+        )
+        self._onboarding_done_cb = on_finished
+        steps = [
+            WelcomeStep(cfg=self.cfg, font=self._font),
+            AnkiStep(cfg=self.cfg, font=self._font),
+            MonitorStep(cfg=self.cfg, font=self._font),
+            NoteTypeStep(cfg=self.cfg, font=self._font),
+            FieldsStep(cfg=self.cfg, font=self._font),
+            ShortcutsStep(cfg=self.cfg, font=self._font),
+            DoneStep(cfg=self.cfg, font=self._font),
+        ]
+        flow = OnboardingFlow(steps, on_complete=self._on_onboarding_complete,
+                              cfg=self.cfg, font=self._font)
+        self.show_onboarding(flow)
+
+    def _on_onboarding_complete(self):
+        self.cfg["onboarding_complete"] = True
+        self.finish_onboarding()
+        self.refresh_last_card(self.cfg)
+        if getattr(self, "_onboarding_done_cb", None):
+            self._onboarding_done_cb(self.cfg)
+
     # -- root-stack navigation: onboarding <-> main -------------------------
 
     def show_onboarding(self, widget: QWidget):
