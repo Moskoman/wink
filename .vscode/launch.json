@@ -24,6 +24,11 @@
     // bundled with ms-python.python) -- if your VS Code is on an older
     // extension version that only has the "python" debug type, change
     // "type" below from "debugpy" to "python".
+    //
+    // Two configs: "Wink (dev)" runs the real (Tkinter) app; "Wink UI
+    // skeleton (dev)" runs the Phase 0 PySide6 validation window from
+    // wink/ui/shell_skeleton.py -- pick between them in the Run and
+    // Debug panel's dropdown, then F5 runs whichever is selected.
     "version": "0.2.0",
     "configurations": [
         {
@@ -32,6 +37,19 @@
             "request": "launch",
             "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "program": "${workspaceFolder}/wink/wink.py",
+            "cwd": "${workspaceFolder}/wink",
+            "env": {
+                "WINK_DEV": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "Wink UI skeleton (dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "program": "${workspaceFolder}/wink/ui/shell_skeleton.py",
             "cwd": "${workspaceFolder}/wink",
             "env": {
                 "WINK_DEV": "1"

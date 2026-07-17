@@ -10,3 +10,9 @@ pystray>=0.19
 # correctly yet, only running from source (`python wink.py`) has been
 # exercised.
 PyAudioWPatch>=0.2.12.7
+# New UI toolkit for the full UI/UX overhaul (see wink/ui/) -- LGPLv3,
+# which permits Wink's closed-source .exe distribution via dynamic
+# linking, unlike PyQt6's GPL/commercial licensing. The old Tkinter UI
+# doesn't need anything listed here (tkinter is stdlib) and keeps
+# working regardless. <7 cap because Qt 7 will be a breaking major.
+PySide6>=6.11,<7
