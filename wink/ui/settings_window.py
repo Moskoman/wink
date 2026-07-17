@@ -195,6 +195,11 @@ class _MonitorCard(QWidget):
                 border-radius: {RADII.lg}px;
             }}
             QFrame#monitorCard:hover {{ border-color: {COLORS.border_strong}; }}
+            QLabel {{ font-family: "{TYPE.family}"; color: {COLORS.text_primary}; }}
+            QLabel#monitorTitle {{ font-size: 15pt; font-weight: {TYPE.weight_semibold}; }}
+            QLabel#monitorHint {{
+                font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary};
+            }}
         """)
         self.setGeometry(screen.geometry())
 
