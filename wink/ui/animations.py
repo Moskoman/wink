@@ -613,6 +613,10 @@ class GlowLayer(QWidget):
 
         blur_fx = QGraphicsBlurEffect(self)
         blur_fx.setBlurRadius(blur)
+        # PerformanceHint = the cheap, lower-quality Gaussian -- the glow
+        # is soft anyway, so the quality drop is invisible but the cost
+        # drops a lot (this runs every frame).
+        blur_fx.setBlurHints(QGraphicsBlurEffect.PerformanceHint)
         self.setGraphicsEffect(blur_fx)
 
         # Shared `t0` gives every synced layer the same time origin; each

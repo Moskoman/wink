@@ -203,14 +203,26 @@ class _MonitorCard(QWidget):
         """)
         self.setGeometry(screen.geometry())
 
+    _GLOW_BLUR = 40.0  # keep in sync with GlowLayer's blur radius spread
+
     def _position_glow(self):
-        # Glow layer covers the WHOLE window (unlimited blur/blob room),
-        # then hugs the card's rounded-rectangle shape via set_source so
-        # the glow respects the card outline, not a circle.
-        self._glow.setGeometry(self.rect())
+        # Size the glow layer to a TIGHT box around the card (big enough
+        # for the fullest blob + blur), NOT the whole screen -- a
+        # full-screen QGraphicsBlurEffect repainted at 30fps is what
+        # caused the lag. Centered on the card so it still hugs it.
         g = self._card.geometry()
-        cen = g.center()
-        self._glow.set_source(g.width(), g.height(), cen.x(), cen.y())
+        cx, cy = g.center().x(), g.center().y()
+        c = self._cfg
+        gs = float(c.get("glow_size", 0.48))
+        gr = float(c.get("glow_range", 1.6))
+        sv = float(c.get("glow_shape_variation", 0.71))
+        reach = gs * gr * (1.0 + sv * 0.4)           # max blob expansion
+        half_w = (g.width() / 2 + 30) * reach + self._GLOW_BLUR + 24
+        half_h = (g.height() / 2 + 30) * reach + self._GLOW_BLUR + 24
+        lw = int(min(self.width(), 2 * half_w))
+        lh = int(min(self.height(), 2 * half_h))
+        self._glow.setGeometry(cx - lw // 2, cy - lh // 2, lw, lh)
+        self._glow.set_source(g.width(), g.height(), lw / 2, lh / 2)
         self._glow.lower()          # behind the card
         self._card.raise_()
 
