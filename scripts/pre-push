@@ -1,0 +1,13 @@
+#!/bin/sh
+# Git LFS's standard pre-push hook -- this is the one that actually
+# uploads LFS objects (wink/vendor/ffmpeg/*.exe, each well over GitHub's
+# 100MB per-file limit) when you `git push`; without it, a push would
+# only send the LFS pointer files and never the real binaries. Installed
+# via install_hooks.py, same as the other hooks in this folder -- see
+# its docstring for why .git/hooks isn't tracked by git itself and needs
+# this install step. Nothing Wink-specific here, unlike post-commit --
+# this is exactly what `git lfs install` / `git lfs update --manual`
+# would add on its own if this repo didn't already have custom hooks
+# installed via install_hooks.py.
+command -v git-lfs >/dev/null 2>&1 || { echo >&2 "\nThis repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting .git/hooks/pre-push.\n"; exit 2; }
+git lfs pre-push "$@"

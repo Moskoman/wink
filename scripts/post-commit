@@ -18,6 +18,18 @@
 # through one of those can look like the hook "did nothing" even when it
 # ran and built fine (or ran and failed). Check that log if dist/Wink.exe's
 # timestamp isn't updating and you're not committing from a terminal.
+#
+# The block right below is Git LFS's own standard post-commit hook,
+# merged in by hand (rather than letting `git lfs install` overwrite this
+# whole file) once wink/vendor/ffmpeg/*.exe moved to LFS -- each is well
+# over GitHub's 100MB per-file limit. It updates LFS's local bookkeeping
+# after a commit and is unrelated to the Wink.exe build below, so it runs
+# unconditionally (not branch-gated) and before it.
+command -v git-lfs >/dev/null 2>&1 || {
+    printf '\n%s\n\n' "This repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting the 'post-commit' file in the hooks directory (set by 'core.hookspath'; usually '.git/hooks')." >&2
+    exit 2
+}
+git lfs post-commit "$@"
 
 ROOT="$(git rev-parse --show-toplevel)"
 LOG="$ROOT/scripts/post-commit-build.log"

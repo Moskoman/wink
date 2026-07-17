@@ -1,0 +1,8 @@
+#!/bin/sh
+# Git LFS's standard post-merge hook -- swaps LFS pointer files for the
+# real binary content (wink/vendor/ffmpeg/*.exe) after a merge/pull. See
+# scripts/pre-push for why this repo needs LFS's hooks at all, and
+# install_hooks.py's docstring for why .git/hooks isn't tracked by git
+# itself and needs this install step.
+command -v git-lfs >/dev/null 2>&1 || { echo >&2 "\nThis repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting .git/hooks/post-merge.\n"; exit 2; }
+git lfs post-merge "$@"
