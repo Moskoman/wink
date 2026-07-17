@@ -148,7 +148,7 @@ def _compute_trim_seconds(video_start_ts, audio_start_ts):
     return 0.0, -diff  # video started after (or at the same instant as) audio
 
 
-def _ddagrab_video_cmd(ffmpeg_exe, output_path, latest_frame_path, framerate=30):
+def _ddagrab_video_cmd(ffmpeg_exe, output_path, latest_frame_path, framerate=30, output_idx=0):
     """ddagrab is a lavfi source wrapping DXGI Desktop Duplication
     (GPU-based, the same underlying Windows API OBS's Display Capture
     used) -- confirmed by hand against DRM-protected content that
@@ -177,14 +177,14 @@ def _ddagrab_video_cmd(ffmpeg_exe, output_path, latest_frame_path, framerate=30)
     )
     return [
         ffmpeg_exe, "-y",
-        "-f", "lavfi", "-i", f"ddagrab=output_idx=0:framerate={framerate}",
+        "-f", "lavfi", "-i", f"ddagrab=output_idx={output_idx}:framerate={framerate}",
         "-filter_complex", filter_complex,
         "-map", "[rec]", "-c:v", "libx264", "-preset", "ultrafast", output_path,
         "-map", "[shot]", "-f", "image2", "-update", "1", "-q:v", "5", latest_frame_path,
     ]
 
 
-def _ddagrab_screenshot_cmd(ffmpeg_exe, output_path, framerate=1):
+def _ddagrab_screenshot_cmd(ffmpeg_exe, output_path, framerate=1, output_idx=0):
     """A fresh, short-lived single-frame ddagrab capture -- used by
     capture_screenshot() when there's no in-progress Video/Everything
     recording to piggyback a rolling frame off of: either Wink is idle,
@@ -192,7 +192,7 @@ def _ddagrab_screenshot_cmd(ffmpeg_exe, output_path, framerate=1):
     all, see Recorder.start())."""
     return [
         ffmpeg_exe, "-y",
-        "-f", "lavfi", "-i", f"ddagrab=output_idx=0:framerate={framerate}",
+        "-f", "lavfi", "-i", f"ddagrab=output_idx={output_idx}:framerate={framerate}",
         "-vf", "hwdownload,format=bgra,format=yuv420p",
         "-frames:v", "1", "-q:v", "5",
         output_path,
@@ -254,7 +254,7 @@ class _DdagrabHandle:
         return "".join(self._stderr_lines)
 
 
-def _start_ddagrab(output_path, latest_frame_path, framerate=30):
+def _start_ddagrab(output_path, latest_frame_path, framerate=30, output_idx=0):
     """Spawns a long-running ffmpeg ddagrab capture, left running (no
     -t) until _stop_ddagrab() tells it to finish -- a capture's length
     is however long the hotkey is held, not known up front. Returns a
@@ -268,7 +268,8 @@ def _start_ddagrab(output_path, latest_frame_path, framerate=30):
     out not to be good enough."""
     media.require_ffmpeg()
     ffmpeg_exe = media.get_ffmpeg_exe()
-    cmd = _ddagrab_video_cmd(ffmpeg_exe, output_path, latest_frame_path, framerate)
+    cmd = _ddagrab_video_cmd(ffmpeg_exe, output_path, latest_frame_path, framerate,
+                             output_idx=output_idx)
     proc = subprocess.Popen(cmd, **_popen_kwargs())
     start_ts = time.time()
     return _DdagrabHandle(proc, start_ts)
@@ -330,13 +331,13 @@ def _mux_with_trim(video_path, audio_path, video_trim, audio_trim, tmp_dir, corr
     return muxed_path
 
 
-def _capture_single_frame(tmp_dir, corr_id):
+def _capture_single_frame(tmp_dir, corr_id, output_idx=0):
     """See _ddagrab_screenshot_cmd's docstring -- the no-side-channel
     screenshot fallback path."""
     media.require_ffmpeg()
     ffmpeg_exe = media.get_ffmpeg_exe()
     out_path = os.path.join(tmp_dir, "screenshot.jpg")
-    cmd = _ddagrab_screenshot_cmd(ffmpeg_exe, out_path)
+    cmd = _ddagrab_screenshot_cmd(ffmpeg_exe, out_path, output_idx=output_idx)
     result = media.run_ffmpeg(cmd)
     if result.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
         raise RuntimeError(f"ffmpeg single-frame screenshot capture failed:\n{result.stderr[-1000:]}")
@@ -759,7 +760,9 @@ class Recorder:
             video_handle = None
             if mode in ("video", "everything"):
                 try:
-                    video_handle = _start_ddagrab(video_path, latest_frame_path)
+                    video_handle = _start_ddagrab(
+                        video_path, latest_frame_path,
+                        output_idx=int(self.cfg.get("capture_monitor", 0)))
                 except Exception as e:
                     logger.error("[%s] stage=video-start failed: %s", corr_id, e)
                     self.on_error(f"Could not start screen capture: {e}")
@@ -941,7 +944,9 @@ class Recorder:
                 shutil.copyfile(side_channel, plain_path)
             else:
                 logger.info("[%s] stage=screenshot-capture taking a fresh single-frame capture.", corr_id)
-                plain_path = _capture_single_frame(tmp_dir, corr_id)
+                plain_path = _capture_single_frame(
+                    tmp_dir, corr_id,
+                    output_idx=int(self.cfg.get("capture_monitor", 0)))
 
             note_id = _process_screenshot_capture(self.cfg, plain_path, tmp_dir, corr_id)
 

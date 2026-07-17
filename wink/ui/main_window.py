@@ -671,7 +671,8 @@ class MainWindow(QWidget):
 
     def _open_settings(self):
         from ui.settings_window import SettingsWindow
-        self._settings = SettingsWindow(self.cfg, on_saved=self._handle_settings_saved)
+        self._settings = SettingsWindow(self.cfg, on_saved=self._handle_settings_saved,
+                                        parent=self)
         self._settings.show_centered(self)
 
     def _handle_settings_saved(self, new_cfg: dict):

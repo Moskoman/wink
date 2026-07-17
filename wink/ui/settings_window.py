@@ -31,7 +31,7 @@ except ImportError:
 from ui import theme
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QKeySequence
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -126,6 +126,90 @@ class HotkeyButton(QPushButton):
         return text.lower()
 
 
+class _MonitorCard(QWidget):
+    """One clickable card, shown centered on one monitor by
+    MonitorPicker. Child window of the (application-modal) settings
+    window so it still receives input while the modal is up."""
+
+    def __init__(self, index: int, screen, on_pick, owner: QWidget):
+        super().__init__(owner)
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self._on_pick = on_pick
+        self._index = index
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        card = QFrame(objectName="monitorCard")
+        card.setCursor(Qt.PointingHandCursor)
+        c = QVBoxLayout(card)
+        c.setContentsMargins(SPACING.space_5, SPACING.space_5, SPACING.space_5, SPACING.space_5)
+        c.setSpacing(SPACING.space_1)
+        title = QLabel(f"Monitor {index + 1}", objectName="monitorTitle")
+        title.setAlignment(Qt.AlignCenter)
+        size = screen.size()
+        res = QLabel(f"{size.width()} × {size.height()}", objectName="monitorRes")
+        res.setAlignment(Qt.AlignCenter)
+        hint = QLabel("Click to capture this monitor", objectName="monitorHint")
+        hint.setAlignment(Qt.AlignCenter)
+        c.addWidget(title)
+        c.addWidget(res)
+        c.addWidget(hint)
+        lay.addWidget(card)
+        self.setStyleSheet(f"""
+            QFrame#monitorCard {{
+                background: {COLORS.bg_surface};
+                border: 2px solid {COLORS.border_strong};
+                border-radius: {RADII.lg}px;
+            }}
+            QFrame#monitorCard:hover {{ border-color: {COLORS.accent}; }}
+            QLabel {{ font-family: "{TYPE.family}"; color: {COLORS.text_primary}; }}
+            QLabel#monitorTitle {{
+                font-size: {TYPE.size_title}pt; font-weight: {TYPE.weight_semibold};
+            }}
+            QLabel#monitorRes {{
+                font-size: {TYPE.size_body}pt; color: {COLORS.text_secondary};
+            }}
+            QLabel#monitorHint {{
+                font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary};
+            }}
+        """)
+        self.adjustSize()
+        geo = screen.geometry()
+        self.move(geo.center().x() - self.width() // 2,
+                  geo.center().y() - self.height() // 2)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._on_pick(self._index)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self._on_pick(None)  # cancel
+
+
+class MonitorPicker:
+    """Shows one _MonitorCard centered on every attached monitor; the
+    user clicks the one they want captured (the exact flow requested:
+    a square on the center of every monitor). Esc cancels."""
+
+    def __init__(self, owner: QWidget, on_picked):
+        self._on_picked = on_picked
+        self._cards = [
+            _MonitorCard(i, screen, self._pick, owner)
+            for i, screen in enumerate(QGuiApplication.screens())
+        ]
+        for card in self._cards:
+            card.show()
+
+    def _pick(self, index):
+        for card in self._cards:
+            card.close()
+        self._cards = []
+        if index is not None:
+            self._on_picked(index)
+
+
 class SettingsWindow(QWidget):
     SECTIONS = ("General", "Hotkeys", "Anki", "Recording")
 
@@ -174,7 +258,13 @@ class SettingsWindow(QWidget):
         self._nav_buttons[0].setChecked(True)
 
     def show_centered(self, over: QWidget | None = None):
+        # Never open behind the main window -- if the main window is
+        # set always-on-top, match it, then raise + focus.
+        if over is not None and bool(over.windowFlags() & Qt.WindowStaysOnTopHint):
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.show()
+        self.raise_()
+        self.activateWindow()
         base = over.frameGeometry() if over and over.isVisible() \
             else QApplication.primaryScreen().availableGeometry()
         geo = self.frameGeometry()
@@ -323,8 +413,32 @@ class SettingsWindow(QWidget):
         self._spin_max.setFixedWidth(80)
         row.addWidget(self._spin_max)
         lay.addLayout(row)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Capture monitor", objectName="fieldLabel"))
+        row.addStretch(1)
+        self._capture_monitor = int(self._cfg.get("capture_monitor", 0))
+        self._btn_monitor = QPushButton(self._monitor_label(), objectName="hotkeyBtn")
+        self._btn_monitor.setFixedWidth(160)
+        self._btn_monitor.setCursor(Qt.PointingHandCursor)
+        self._btn_monitor.clicked.connect(self._choose_monitor)
+        row.addWidget(self._btn_monitor)
+        lay.addLayout(row)
         lay.addStretch(1)
         return page
+
+    def _monitor_label(self) -> str:
+        screens = QGuiApplication.screens()
+        if len(screens) == 1:
+            return "Monitor 1 (only one)"
+        return f"Monitor {self._capture_monitor + 1} of {len(screens)}"
+
+    def _choose_monitor(self):
+        self._picker = MonitorPicker(self, self._on_monitor_picked)
+
+    def _on_monitor_picked(self, index: int):
+        self._capture_monitor = index
+        self._btn_monitor.setText(self._monitor_label())
 
     # -- save -----------------------------------------------------------------
 
@@ -339,6 +453,7 @@ class SettingsWindow(QWidget):
             new_cfg[key] = edit.text().strip()
         new_cfg["lookback_days"] = self._spin_lookback.value()
         new_cfg["max_record_seconds"] = self._spin_max.value()
+        new_cfg["capture_monitor"] = self._capture_monitor
         if self._on_saved is not None:
             self._on_saved(new_cfg)
         self.close()

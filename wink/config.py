@@ -30,6 +30,11 @@ DEFAULT_CONFIG = {
     # as the poster/picture -- see ffmpeg_capture.Recorder's "everything" mode.
     "hotkey_everything": {"ctrl": True, "shift": True, "alt": False, "key": "e"},
     "max_record_seconds": 60,
+    # Which monitor ddagrab captures (DXGI output index, 0-based) --
+    # set from Settings > Recording > Capture monitor. On typical
+    # single-GPU setups this matches the order Windows/Qt list the
+    # displays in.
+    "capture_monitor": 0,
     "anki_field": "Video",
     "anki_poster_field": "VideoPoster",
     "anki_picture_field": "Picture",
