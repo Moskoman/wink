@@ -55,6 +55,12 @@ def load_fonts() -> str:
     live application object) and BEFORE any stylesheet referencing the
     family is applied.
     """
+    # Idempotent: every window calls this on construction, but the TTFs
+    # only need registering once per process -- re-adding them creates
+    # duplicate family entries in Qt's font database for no benefit.
+    if TYPE.family in QFontDatabase.families():
+        return TYPE.family
+
     loaded_families: set[str] = set()
     if FONTS_DIR.is_dir():
         for font_file in sorted(FONTS_DIR.glob("*.ttf")) + sorted(FONTS_DIR.glob("*.otf")):

@@ -671,8 +671,11 @@ class MainWindow(QWidget):
 
     def _open_settings(self):
         from ui.settings_window import SettingsWindow
-        self._settings = SettingsWindow(self.cfg, on_saved=self._handle_settings_saved,
-                                        parent=self)
+        # Deliberately top-level (no parent): parenting this to the main
+        # window made Windows treat it as a DPI-unaware child dialog and
+        # bitmap-stretch it -- oversized, fuzzy text. show_centered()
+        # handles the stay-above-main guarantees instead.
+        self._settings = SettingsWindow(self.cfg, on_saved=self._handle_settings_saved)
         self._settings.show_centered(self)
 
     def _handle_settings_saved(self, new_cfg: dict):
