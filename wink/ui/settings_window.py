@@ -37,7 +37,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication,
-    QSlider,
     QCheckBox,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -137,16 +136,6 @@ class _MonitorCard(QWidget):
     a slider panel below the card live-tunes the glow and writes the
     values back into cfg."""
 
-    # Slider ranges: (config_key, glow_param, label, lo, hi)
-    GLOW_SLIDERS = (
-        ("glow_size", "glow_size", "Size", 0.3, 1.8),
-        ("glow_range", "glow_range", "Range", 1.0, 2.5),
-        ("glow_speed", "glow_speed", "Speed", 0.2, 3.0),
-        ("glow_size_variation", "size_variation", "Size variation", 0.0, 1.0),
-        ("glow_shape_variation", "shape_variation", "Shape variation", 0.0, 1.0),
-        ("glow_opacity", "opacity", "Opacity", 0.1, 1.0),
-        ("glow_acceleration", "acceleration", "Acceleration", 1.0, 4.0),
-    )
     GLOW_MARGIN = 220  # px of blob/blur room reserved around the card
 
     def __init__(self, index: int, screen, on_pick, cfg=None, show_controls=False,
@@ -197,9 +186,6 @@ class _MonitorCard(QWidget):
 
         outer.addStretch(1)
         outer.addWidget(card, alignment=Qt.AlignHCenter)
-        if show_controls:
-            outer.addSpacing(SPACING.space_5)
-            outer.addWidget(self._build_glow_panel(), alignment=Qt.AlignHCenter)
         outer.addStretch(1)
 
         self.setStyleSheet(f"""
@@ -209,68 +195,8 @@ class _MonitorCard(QWidget):
                 border-radius: {RADII.lg}px;
             }}
             QFrame#monitorCard:hover {{ border-color: {COLORS.border_strong}; }}
-            QFrame#glowPanel {{
-                background: rgba(20, 20, 20, 200);
-                border: 1px solid {COLORS.border};
-                border-radius: {RADII.md}px;
-            }}
-            QLabel {{ font-family: "{TYPE.family}"; color: {COLORS.text_primary}; }}
-            QLabel#monitorTitle {{ font-size: 15pt; font-weight: {TYPE.weight_semibold}; }}
-            QLabel#monitorHint {{
-                font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary};
-            }}
-            QLabel#glowLabel {{ font-size: {TYPE.size_caption}pt; color: {COLORS.text_secondary}; }}
-            QLabel#glowVal {{ font-size: {TYPE.size_caption}pt; color: {COLORS.text_tertiary}; }}
-            QSlider::groove:horizontal {{
-                height: 3px; background: {COLORS.border_strong}; border-radius: 2px;
-            }}
-            QSlider::handle:horizontal {{
-                width: 12px; height: 12px; margin: -5px 0; border-radius: 6px;
-                background: {COLORS.accent};
-            }}
-            QSlider::sub-page:horizontal {{ background: {COLORS.text_secondary}; border-radius: 2px; }}
         """)
         self.setGeometry(screen.geometry())
-
-    def _build_glow_panel(self) -> QFrame:
-        panel = QFrame(objectName="glowPanel")
-        panel.setFixedWidth(320)
-        # Clicking the panel must NOT pick the monitor.
-        panel.mousePressEvent = lambda e: e.accept()
-        grid = QVBoxLayout(panel)
-        grid.setContentsMargins(SPACING.space_4, SPACING.space_3, SPACING.space_4, SPACING.space_3)
-        grid.setSpacing(SPACING.space_2)
-        grid.addWidget(QLabel("GLOW", objectName="glowLabel"))
-        self._val_labels = {}
-        for cfg_key, param, label, lo, hi in self.GLOW_SLIDERS:
-            row = QHBoxLayout()
-            row.setSpacing(SPACING.space_2)
-            name = QLabel(label, objectName="glowLabel")
-            name.setFixedWidth(96)
-            row.addWidget(name)
-            sld = QSlider(Qt.Horizontal)
-            sld.setRange(0, 100)
-            cur = float(self._cfg.get(cfg_key, lo))
-            sld.setValue(int(round((cur - lo) / (hi - lo) * 100)))
-            val = QLabel(f"{cur:.2f}", objectName="glowVal")
-            val.setFixedWidth(34)
-            self._val_labels[cfg_key] = (val, lo, hi)
-            sld.valueChanged.connect(
-                lambda v, k=cfg_key, pr=param, a=lo, b=hi: self._on_glow_slider(k, pr, a, b, v)
-            )
-            row.addWidget(sld, stretch=1)
-            row.addWidget(val)
-            grid.addLayout(row)
-        return panel
-
-    def _on_glow_slider(self, cfg_key, param, lo, hi, v):
-        value = lo + (hi - lo) * v / 100.0
-        self._glow.set_param(param, value)
-        self._cfg[cfg_key] = round(value, 3)  # written back for Save to persist
-        lbl, _, _ = self._val_labels[cfg_key]
-        lbl.setText(f"{value:.2f}")
-        if self._on_param is not None:
-            self._on_param(param, value)  # keep every monitor's glow in sync
 
     def _position_glow(self):
         # Glow layer covers the WHOLE window (unlimited blur/blob room),
