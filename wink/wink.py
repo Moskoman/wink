@@ -55,6 +55,7 @@ Setup: see README.md in this folder.
 """
 
 import logging
+import os
 import threading
 
 import keyboard
@@ -201,7 +202,18 @@ def main():
     if cfg.get("_first_run"):
         logger.warning("First run -- created a default config.json. Open Settings from the window to review it.")
 
-    window = WinkWindow(__version__, cfg)
+    # On the feature/ui-overhaul branch the new PySide6 UI is the
+    # default; WINK_OLD_UI=1 falls back to the Tkinter window (kept
+    # fully working as the safety net until the overhaul ships).
+    use_new_ui = os.environ.get("WINK_OLD_UI") != "1"
+    if use_new_ui:
+        from PySide6.QtWidgets import QApplication
+        qt_app = QApplication([])
+        qt_app.setQuitOnLastWindowClosed(False)
+        from ui.main_window import MainWindow
+        window = MainWindow(__version__, cfg, log_path=str(LOG_PATH))
+    else:
+        window = WinkWindow(__version__, cfg)
 
     recorder = Recorder(
         cfg,
@@ -211,7 +223,9 @@ def main():
         on_capture_state=window.push_capture_state,
         on_pending_change=window.push_pending_changed,
     )
-    tray_icon = TrayIcon(window, recorder, LOG_PATH, __version__)
+    # The new UI has its own Qt tray icon built into MainWindow (with
+    # Show / Open log / Quit); pystray only runs for the old window.
+    tray_icon = None if use_new_ui else TrayIcon(window, recorder, LOG_PATH, __version__)
 
     # Recorder was wired to update the window directly above; now that the
     # tray icon exists too, broadcast state changes to both.
@@ -219,7 +233,8 @@ def main():
 
     def broadcast_state(state):
         notify_window(state)
-        tray_icon.set_state(state)
+        if tray_icon is not None:
+            tray_icon.set_state(state)
 
     recorder.on_state_change = broadcast_state
     broadcast_state("idle")
@@ -240,13 +255,15 @@ def main():
     # this instance to come to front (see single_instance.py's docstring).
     guard.start_listener(window.request_show)
 
-    tray_thread = threading.Thread(target=tray_icon.run, daemon=True)
-    tray_thread.start()
+    if tray_icon is not None:
+        tray_thread = threading.Thread(target=tray_icon.run, daemon=True)
+        tray_thread.start()
 
     window.mainloop()  # blocks on the main thread until Quit is chosen
 
     logger.info("Shutting down.")
-    tray_icon.stop()
+    if tray_icon is not None:
+        tray_icon.stop()
     guard.release()
 
 

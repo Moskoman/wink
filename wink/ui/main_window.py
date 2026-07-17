@@ -65,8 +65,9 @@ except ImportError:
 
 from ui import icons, theme
 from ui.animations import PulseDot, TypingLabel
+from ui.capture_hud import CaptureHud
 
-from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -103,7 +104,7 @@ STATE_COLOR = {
 SUCCESS_COLOR = "#46c17e"
 ERROR_COLOR = "#e5c04d"  # yellow per the state-machine spec; red #641111 still in tokens
 ERROR_DISPLAY_MS = 7000  # matches window.py's ERROR_DISPLAY_SECONDS
-SAVED_PAGE_MS = 3000
+SAVED_PAGE_MS = 1500  # per beat: 'Winked successfully' beat, then ';)' beat
 CAPTURE_NOUN = {"video": "Video", "audio": "Audio", "screenshot": "Screenshot",
                 "everything": "Capture"}
 
@@ -167,10 +168,12 @@ class _Bridge(QObject):
 
 
 class MainWindow(QWidget):
-    def __init__(self, version: str = "", cfg: dict | None = None, demo: bool = False):
+    def __init__(self, version: str = "", cfg: dict | None = None, demo: bool = False,
+                 log_path: str | None = None):
         super().__init__()
         self.cfg = cfg or {}
         self.version = version
+        self.log_path = log_path
         self.last_note_id = None
         self.on_settings_saved = None      # set by wink.py, same as window.py
         self._state = "idle"
@@ -189,12 +192,15 @@ class MainWindow(QWidget):
         self._bridge.quit_requested.connect(QApplication.instance().quit)
         self._bridge.last_card.connect(self.set_last_card)
 
-        self._saved_timer = QTimer(self, singleShot=True, timeout=self._leave_saved_page)
+        self._saved_timer = QTimer(self, singleShot=True, timeout=self._show_wink_face)
+        self._wink_timer = QTimer(self, singleShot=True, timeout=self._leave_saved_page)
         self._error_timer = QTimer(self, singleShot=True, timeout=self._clear_error)
         self._age_timer = QTimer(self, interval=10000, timeout=self._refresh_times)
         self._age_timer.start()
 
         self._build_window()
+        self._hud = CaptureHud(self._font)
+        self._apply_window_prefs()
         self._enter_idle(initial=True)
 
         if demo:
@@ -409,6 +415,10 @@ class MainWindow(QWidget):
         act_quit = QAction("Quit", menu)
         act_quit.triggered.connect(QApplication.instance().quit)
         menu.addAction(act_show)
+        if self.log_path:
+            act_log = QAction("Open log", menu)
+            act_log.triggered.connect(self._open_log)
+            menu.addAction(act_log)
         menu.addSeparator()
         menu.addAction(act_quit)
         self._tray.setContextMenu(menu)
@@ -424,12 +434,15 @@ class MainWindow(QWidget):
         prev, self._state = self._state, state
         if state == "recording":
             self._saved_timer.stop()
+            self._wink_timer.stop()
             self._dot.transition_color(STATE_COLOR["recording"])
             self._status_label.set_text_animated("Recording", ellipsis=True)
+            self._hud.show_recording()
             self._stack.setCurrentIndex(0)
         elif state == "processing":
             self._dot.transition_color(STATE_COLOR["processing"])
             self._status_label.set_text_animated("Processing", ellipsis=True)
+            self._hud.show_processing()
         elif state == "idle":
             if prev == "processing":
                 self._enter_saved()
@@ -443,6 +456,7 @@ class MainWindow(QWidget):
         else:
             self._status_label.set_text_animated(STATUS_TEXT["idle"])
         self._status_label.setToolTip("")
+        self._hud.dismiss()
         self._stack.setCurrentIndex(0)
 
     def _enter_saved(self):
@@ -452,9 +466,17 @@ class MainWindow(QWidget):
         self._saved_title.setText(f"{noun} saved!")
         word = self._saved_word or "your card"
         self._saved_sub.setText(f'Added to “{word}”')
+        self._hud.show_saved(word)
         self._record_capture(word, self._last_capture_type, ok=True)
         self._stack.setCurrentIndex(1)
-        self._saved_timer.start(SAVED_PAGE_MS)
+        self._saved_timer.start(SAVED_PAGE_MS)  # then ;) then back to Ready
+
+    def _show_wink_face(self):
+        # Second beat of the success sequence: erase, wink, hold, then
+        # the ready text types back in.
+        if self._state == "idle":
+            self._status_label.set_text_animated(";)")
+            self._wink_timer.start(SAVED_PAGE_MS)
 
     def _leave_saved_page(self):
         if self._state == "idle":
@@ -465,6 +487,7 @@ class MainWindow(QWidget):
         self._dot.transition_color(ERROR_COLOR)
         self._status_label.set_text_animated("Error")
         self._status_label.setToolTip(message or "")
+        self._hud.dismiss()
         self._error_timer.start(ERROR_DISPLAY_MS)
 
     def _clear_error(self):
@@ -581,12 +604,13 @@ class MainWindow(QWidget):
         item_color = {"ok": SUCCESS_COLOR, "failed": ERROR_COLOR,
                       "absent": COLORS.text_tertiary}
         row = QFrame(objectName="activityRow")
+        row.setMinimumHeight(34)  # ~20% taller than the natural height
         h = QHBoxLayout(row)
-        h.setContentsMargins(SPACING.space_2, SPACING.space_1, SPACING.space_2, SPACING.space_1)
+        h.setContentsMargins(SPACING.space_2, SPACING.space_2, SPACING.space_2, SPACING.space_2)
         h.setSpacing(SPACING.space_2)
         any_failed = "failed" in group["items"].values()
         head = QLabel()
-        head.setPixmap(icons.pixmap("check_circle", 14,
+        head.setPixmap(icons.pixmap("check_circle", 17,
                                     ERROR_COLOR if any_failed else SUCCESS_COLOR))
         h.addWidget(head)
         h.addWidget(QLabel(group["word"], objectName="activityText"))
@@ -594,7 +618,7 @@ class MainWindow(QWidget):
         for kind in self.ACTIVITY_KINDS:
             status = group["items"][kind]
             k_ic = QLabel()
-            k_ic.setPixmap(icons.pixmap(self.ACTIVITY_ICON[kind], 13, item_color[status]))
+            k_ic.setPixmap(icons.pixmap(self.ACTIVITY_ICON[kind], 16, item_color[status]))
             k_ic.setToolTip(f"{kind}: {status}")
             h.addWidget(k_ic)
         h.addStretch(1)
@@ -628,7 +652,33 @@ class MainWindow(QWidget):
     # ---------------------------------------------------------- chrome misc --
 
     def _open_settings(self):
-        logger.info("Settings: new PySide6 settings screen lands in Phase 2.")
+        from ui.settings_window import SettingsWindow
+        self._settings = SettingsWindow(self.cfg, on_saved=self._handle_settings_saved)
+        self._settings.show_centered(self)
+
+    def _handle_settings_saved(self, new_cfg: dict):
+        self.cfg = new_cfg
+        self._apply_window_prefs()
+        if self.on_settings_saved is not None:
+            self.on_settings_saved(new_cfg)
+
+    def _apply_window_prefs(self):
+        """Config-driven window behavior -- currently always_on_top."""
+        on_top = bool(self.cfg.get("always_on_top", False))
+        if bool(self.windowFlags() & Qt.WindowStaysOnTopHint) != on_top:
+            visible = self.isVisible()
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, on_top)
+            if visible:
+                self.show()
+
+    def _open_log(self):
+        try:
+            os.startfile(self.log_path)  # Windows
+        except AttributeError:
+            import webbrowser
+            webbrowser.open(f"file://{self.log_path}")
+        except Exception as e:
+            logger.warning("Could not open the log file: %s", e)
 
     def _open_help(self):
         import webbrowser
@@ -640,7 +690,16 @@ class MainWindow(QWidget):
         self.activateWindow()
 
     def _hide_to_tray(self):
-        self.hide()
+        if self.cfg.get("close_to_tray", True):
+            self.hide()
+        else:
+            self.request_quit()
+
+    def changeEvent(self, event):
+        if (event.type() == QEvent.WindowStateChange and self.isMinimized()
+                and self.cfg.get("minimize_to_tray", True)):
+            QTimer.singleShot(0, self.hide)  # after the state change settles
+        super().changeEvent(event)
 
     # ------------------------------------------- thread-safe API (any thread) --
 
