@@ -262,6 +262,14 @@ class TypingLabel(QLabel):
         self._dots_timer.timeout.connect(self._tick_dots)
 
     def set_text_animated(self, text: str, on_done=None, ellipsis: bool = False):
+        # Idempotent: asking for the text that is already showing (or
+        # already being typed) is a no-op. Without this, anything that
+        # fires repeatedly -- e.g. a held-down hotkey erroring on every
+        # key-repeat -- restarts the erase/type loop each time and the
+        # label degenerates into a flickering first letter.
+        if text == self._target and self._ellipsis == ellipsis:
+            if self._mode != "idle" or self._shown == text:
+                return
         self._dots_timer.stop()
         self._dots = 0
         self._ellipsis = ellipsis
