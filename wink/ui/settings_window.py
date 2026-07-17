@@ -137,6 +137,7 @@ class _MonitorCard(QWidget):
 
     # Slider ranges: (config_key, glow_param, label, lo, hi)
     GLOW_SLIDERS = (
+        ("glow_size", "glow_size", "Size", 0.3, 1.8),
         ("glow_range", "glow_range", "Range", 1.0, 2.5),
         ("glow_speed", "glow_speed", "Speed", 0.2, 3.0),
         ("glow_size_variation", "size_variation", "Size variation", 0.0, 1.0),
@@ -144,7 +145,7 @@ class _MonitorCard(QWidget):
         ("glow_opacity", "opacity", "Opacity", 0.1, 1.0),
         ("glow_acceleration", "acceleration", "Acceleration", 1.0, 4.0),
     )
-    GLOW_MARGIN = 160  # px of blob/blur room reserved around the card
+    GLOW_MARGIN = 220  # px of blob/blur room reserved around the card
 
     def __init__(self, index: int, screen, on_pick, cfg=None, show_controls=False):
         super().__init__()
@@ -181,6 +182,7 @@ class _MonitorCard(QWidget):
         # once the card's real geometry is known.
         self._glow = GlowLayer(
             self, color="#ffffff",
+            glow_size=float(self._cfg.get("glow_size", 1.0)),
             glow_range=float(self._cfg.get("glow_range", 1.6)),
             glow_speed=float(self._cfg.get("glow_speed", 1.0)),
             size_variation=float(self._cfg.get("glow_size_variation", 0.4)),
@@ -577,7 +579,7 @@ class SettingsWindow(QWidget):
         new_cfg["capture_monitor"] = self._capture_monitor
         # Glow params were tuned live in the picker and written into
         # self._cfg; carry them through.
-        for _k in ("glow_range", "glow_speed", "glow_size_variation",
+        for _k in ("glow_size", "glow_range", "glow_speed", "glow_size_variation",
                    "glow_shape_variation", "glow_opacity", "glow_acceleration"):
             if _k in self._cfg:
                 new_cfg[_k] = self._cfg[_k]

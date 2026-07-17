@@ -531,7 +531,10 @@ class GlowLayer(QWidget):
     softens it into a glow. Everything is a continuous function of time
     built from incommensurate sines, so it never exactly repeats.
 
-    Six live-tunable parameters (all settable any time via set_param):
+    Live-tunable parameters (all settable any time via set_param):
+      glow_size         0.3-1.8  overall base size of the blob (a flat
+                                 multiplier -- how big it is before it
+                                 even starts breathing)
       glow_range        1.0-2.5  how much bigger the blob gets at its
                                  fullest vs its smallest (the breath depth)
       glow_speed        0.2-3.0  overall rate of breathing + morphing
@@ -548,7 +551,7 @@ class GlowLayer(QWidget):
     picker for the wiring.
     """
 
-    PARAMS = ("glow_range", "glow_speed", "size_variation",
+    PARAMS = ("glow_size", "glow_range", "glow_speed", "size_variation",
               "shape_variation", "opacity", "acceleration")
 
     def __init__(
@@ -557,6 +560,7 @@ class GlowLayer(QWidget):
         color: str = "#ffffff",
         points: int = 9,
         blur: float = 32.0,
+        glow_size: float = 1.0,
         glow_range: float = 1.6,
         glow_speed: float = 1.0,
         size_variation: float = 0.4,
@@ -570,6 +574,7 @@ class GlowLayer(QWidget):
         self._color = QColor(color)
         self._n = max(3, points)
 
+        self.glow_size = glow_size          # overall base-size multiplier
         self.glow_range = glow_range
         self.glow_speed = glow_speed
         self.size_variation = size_variation
@@ -620,7 +625,8 @@ class GlowLayer(QWidget):
 
         cx, cy = self.width() / 2.0, self.height() / 2.0
         # Base radius sized so the fullest blob still fits with blur room.
-        base = min(self.width(), self.height()) / 2.0 / (self.glow_range * 1.35)
+        base = min(self.width(), self.height()) / 2.0 / (self.glow_range * 1.9)
+        base *= self.glow_size
 
         pts = []
         for i in range(self._n):

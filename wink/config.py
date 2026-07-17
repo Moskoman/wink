@@ -38,6 +38,7 @@ DEFAULT_CONFIG = {
     # Monitor-picker glow tuning (see animations.GlowLayer). All live-
     # tunable from the picker's slider panel; stored here so a tuned
     # look survives restarts.
+    "glow_size": 1.0,
     "glow_range": 1.6,
     "glow_speed": 1.0,
     "glow_size_variation": 0.4,
