@@ -38,11 +38,11 @@ DEFAULT_CONFIG = {
     # Monitor-picker glow tuning (see animations.GlowLayer). All live-
     # tunable from the picker's slider panel; stored here so a tuned
     # look survives restarts.
-    "glow_size": 1.0,
+    "glow_size": 0.48,
     "glow_range": 1.6,
     "glow_speed": 1.0,
     "glow_size_variation": 0.4,
-    "glow_shape_variation": 0.5,
+    "glow_shape_variation": 0.71,
     "glow_opacity": 0.85,
     "glow_acceleration": 2.0,
     "anki_field": "Video",
