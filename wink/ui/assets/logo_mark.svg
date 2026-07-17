@@ -1,32 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Brackets-only variant of logo.svg (no black tile) -- for the title
-     bar and anywhere the mark sits directly on an app surface. Derived
-     from the original by dropping the tile rect and tightening the
-     viewBox to the marks plus a little breathing room. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="75 55 296 304">
-  <!-- Top-left bracket -->
-  <path d="
-    M101 63
-    H181
-    A18 18 0 0 1 181 99
-    H119
-    V161
-    A18 18 0 0 1 83 161
-    V81
-    A18 18 0 0 1 101 63
-    Z"
-    fill="#fafafa"/>
-
-  <!-- Bottom-right bracket -->
-  <path d="
-    M345 351
-    H265
-    A18 18 0 0 1 265 315
-    H327
-    V253
-    A18 18 0 0 1 363 253
-    V333
-    A18 18 0 0 1 345 351
-    Z"
-    fill="#fafafa"/>
+  <path d="M101 63 H181 A18 18 0 0 1 181 99 H119 V161 A18 18 0 0 1 83 161 V81 A18 18 0 0 1 101 63 Z" fill="#fafafa"/>
+  <path d="M345 351 H265 A18 18 0 0 1 265 315 H327 V253 A18 18 0 0 1 363 253 V333 A18 18 0 0 1 345 351 Z" fill="#fafafa"/>
 </svg>
