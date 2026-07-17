@@ -1,0 +1,31 @@
+{
+    // F5 (or Run > Start Debugging) launches Wink straight from source --
+    // no PyInstaller build needed. See single_instance.py's module
+    // docstring for why WINK_DEV is set here: without it, a second F5
+    // press while a previous run is still alive just silently focuses
+    // the old window instead of reflecting your latest changes, which
+    // looks exactly like "F5 did nothing." Quit the previous run first
+    // if you're testing hotkeys/captures specifically (two instances
+    // means two sets of global hotkeys fighting each other) -- fine to
+    // ignore if you're just iterating on window/dialog visuals.
+    //
+    // Requires the Python extension's debugpy debugger (ms-python.debugpy,
+    // bundled with ms-python.python) -- if your VS Code is on an older
+    // extension version that only has the "python" debug type, change
+    // "type" below from "debugpy" to "python".
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Wink (dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/wink/wink.py",
+            "cwd": "${workspaceFolder}/wink",
+            "env": {
+                "WINK_DEV": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ]
+}

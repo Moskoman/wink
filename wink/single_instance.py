@@ -44,10 +44,26 @@ No-ops everywhere on non-Windows (this project's own dev/test sandbox)
 Wink already treats non-Windows as dev-only, never a real target (see
 media.py's ffmpeg CREATE_NO_WINDOW handling, ffmpeg_capture.py's
 Windows-only PyAudioWPatch import, etc. for the same pattern elsewhere).
+
+Also no-ops when the WINK_DEV environment variable is set, regardless of
+platform -- set by .vscode/launch.json's "Wink (dev)" config so pressing
+F5 during UI work always launches a fresh instance rather than silently
+focusing whatever debug run is still alive from last time (which is easy
+to lose track of during fast back-and-forth iteration, and looks
+identical to "F5 did nothing"). Deliberately narrow: this only skips
+acquiring the mutex, so it can never accidentally suppress the real
+protection in a packaged build.py .exe, which has no reason to ever set
+WINK_DEV. Running two WINK_DEV instances at once means two sets of
+global hotkeys/capture devices/config.json fighting each other -- exactly
+what this guard exists to prevent in production -- so quit a stale dev
+run before starting a new one if you're testing hotkeys or captures
+specifically; it's a non-issue if you're just iterating on window/dialog
+visuals.
 """
 
 import ctypes
 import logging
+import os
 import sys
 import threading
 
@@ -69,6 +85,10 @@ class SingleInstanceGuard:
     def __init__(self):
         self._mutex_handle = None
         self.already_running = False
+
+        if os.environ.get("WINK_DEV"):
+            logger.info("WINK_DEV is set -- skipping single-instance enforcement for this run.")
+            return  # dev run via F5 -- see module docstring
 
         if sys.platform != "win32":
             return  # dev/test sandbox -- never actually enforced here
