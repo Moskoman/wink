@@ -36,7 +36,7 @@ except ImportError:
 
 from ui.animations import PulseDot, TypingLabel
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
 MARGIN = 24          # gap from the screen's bottom-right corner
 SAVED_HOLD_MS = 1800
 SHADOW_PAD = 24      # room for the drop shadow around the pill
+SLIDE_MS = 360       # enter/leave slide duration
 
 # The pill's width as a fraction of the screen's (logical) width; this
 # is already the "-30%" value (was ~13.4% before). Everything else is
@@ -58,7 +59,7 @@ SHADOW_PAD = 24      # room for the drop shadow around the pill
 WIDTH_PCT = 0.094
 ASPECT = 0.255       # pill height / pill width
 MIN_W = 150          # floor so it never gets unusably small
-BG_OPACITY = 0.70    # 30% transparency on the card background
+BG_OPACITY = 0.30    # 30% opacity -- mostly see-through
 
 
 class CaptureHud(QWidget):
@@ -113,9 +114,19 @@ class CaptureHud(QWidget):
         self._fm = QFontMetrics(font)
         self._text_avail = pill_w - 2 * pad - self._dot.width() - gap
 
-        self._hide_timer = QTimer(self, singleShot=True, timeout=self.hide)
+        self._hide_timer = QTimer(self, singleShot=True, timeout=self._slide_out)
         self._wink_timer = QTimer(self, singleShot=True, timeout=self._show_wink)
-        # 30% transparency on the card; colour still from the token ramp.
+
+        # Slide the pill in from off the right edge, and back out the same
+        # way (see the ASCII in the request). One reused pos animation;
+        # _closing tells the finished handler whether to hide afterward.
+        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._slide.setDuration(SLIDE_MS)
+        self._slide.finished.connect(self._on_slide_done)
+        self._closing = False
+        self._home = QPoint()
+        self._off = QPoint()
+        # 30% opacity (mostly see-through); colour from the token ramp.
         c = QColor(COLORS.bg_surface)
         bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, {BG_OPACITY})"
         self.setStyleSheet(
@@ -125,7 +136,8 @@ class CaptureHud(QWidget):
             f" border-radius: {radius}px; }}"
             f" QLabel#hudText {{ color: {COLORS.text_primary}; }}"
         )
-        self._place()
+        self._compute_positions()
+        self.move(self._off)
 
     # -- driven by MainWindow -------------------------------------------------
 
@@ -134,7 +146,7 @@ class CaptureHud(QWidget):
         self._wink_timer.stop()
         self._dot.transition_color("#e5484d")
         self._label.set_text_animated("Recording", ellipsis=True)
-        self.show()
+        self._slide_in()
 
     def show_processing(self):
         self._hide_timer.stop()
@@ -143,10 +155,12 @@ class CaptureHud(QWidget):
         self._label.set_text_animated("Processing", ellipsis=True)
 
     def show_saved(self, word: str):
+        self._hide_timer.stop()
+        self._wink_timer.stop()
         self._dot.transition_color("#46c17e")
         self._label.set_text_animated(self._saved_text(word))
-        self.show()
-        self._wink_timer.start(SAVED_HOLD_MS)  # then a short ;) then hide
+        self._slide_in()  # in case a screenshot-only capture skipped Recording
+        self._wink_timer.start(SAVED_HOLD_MS)  # then a short ;) then slide out
 
     def _show_wink(self):
         # Second beat: erase the saved text and wink, like the main tab.
@@ -156,7 +170,7 @@ class CaptureHud(QWidget):
     def dismiss(self):
         self._hide_timer.stop()
         self._wink_timer.stop()
-        self.hide()
+        self._slide_out()
 
     # -- internals --------------------------------------------------------------
 
@@ -169,11 +183,39 @@ class CaptureHud(QWidget):
         elided = self._fm.elidedText(word or "your card", Qt.ElideRight, max(0, name_avail))
         return f"{prefix}{elided}{suffix}"
 
-    def _place(self):
-        # Fixed size -> no adjustSize; anchor the pill's visual corner a
-        # MARGIN in from the screen's bottom-right, accounting for the
-        # transparent shadow padding around the pill.
+    def _compute_positions(self):
+        # Home = resting spot, a MARGIN in from the bottom-right corner
+        # (accounting for the shadow padding). Off = fully off the right
+        # edge, its full width to the right of home -- the slide endpoint.
         geo = QApplication.primaryScreen().availableGeometry()
-        x = geo.right() - MARGIN - self.width() + SHADOW_PAD
-        y = geo.bottom() - MARGIN - self.height() + SHADOW_PAD
-        self.move(x, y)
+        home_x = geo.right() - MARGIN - self.width() + SHADOW_PAD
+        home_y = geo.bottom() - MARGIN - self.height() + SHADOW_PAD
+        self._home = QPoint(home_x, home_y)
+        self._off = QPoint(home_x + self.width(), home_y)
+
+    def _slide_in(self):
+        self._compute_positions()
+        self._closing = False
+        self._slide.stop()
+        if not self.isVisible():
+            self.move(self._off)
+            self.show()
+        self._slide.setEasingCurve(QEasingCurve.OutCubic)
+        self._slide.setStartValue(self.pos())
+        self._slide.setEndValue(self._home)
+        self._slide.start()
+
+    def _slide_out(self):
+        if not self.isVisible():
+            return
+        self._compute_positions()
+        self._closing = True
+        self._slide.stop()
+        self._slide.setEasingCurve(QEasingCurve.InCubic)
+        self._slide.setStartValue(self.pos())
+        self._slide.setEndValue(self._off)
+        self._slide.start()
+
+    def _on_slide_done(self):
+        if self._closing:
+            self.hide()
