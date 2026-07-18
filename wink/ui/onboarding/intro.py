@@ -42,10 +42,10 @@ WHITE = "#fafafa"
 F_CY = 0.479
 F_CORE = 0.0223      # pulse dot / ball core radius
 F_ARM = 0.046        # bracket arm length
-F_THICK = 0.40       # bracket thickness (fraction of arm)
+F_THICK = 0.28       # bracket thickness (thinner arrows)
 F_GAP_X = 0.114      # bracket half-gap X at full spread (wide)
 F_GAP_Y = 0.066      # bracket half-gap Y at full spread (short -- hugs the word)
-F_TITLE = 0.047      # ";)" / "Wink" font px
+F_TITLE = 0.062      # ";)" / "Wink" font px (bigger, per mockup)
 F_SUB = 0.030        # subtitle font px
 F_SUB_DY = 0.114     # subtitle offset below centre
 
@@ -219,9 +219,9 @@ class IntroSequence(QWidget):
 
         # title / subtitle (painted before brackets so arrows can mask them)
         self._draw_text(p, self.title, self.title_op, cx, cy, F_TITLE,
-                        COLORS.text_primary, QFont.Normal)
+                        COLORS.text_primary, QFont.Light)
         self._draw_text(p, self.sub, self.sub_op, cx, cy + h * F_SUB_DY, F_SUB,
-                        COLORS.text_tertiary, QFont.Normal)
+                        COLORS.text_tertiary, QFont.Light)
 
         if self.brk_op > 0.01 and self.brk_scale > 0.001:
             self._draw_brackets(p, cx, cy)
