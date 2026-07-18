@@ -93,7 +93,11 @@ class OnboardingFlow(QWidget):
             self._crossfade_to(step)
         else:
             self._stack.setCurrentWidget(step)
-        self.setFocus()
+        fw = step.focus_widget()
+        if fw is not None:
+            fw.setFocus()
+        else:
+            self.setFocus()
 
     # arrow-key testing nav
     def keyPressEvent(self, event):

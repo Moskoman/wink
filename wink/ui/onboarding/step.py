@@ -85,6 +85,12 @@ class OnboardingStep(QWidget):
         """Called when the flow navigates AWAY from this step -- tear down
         anything global (event filters, timers) here."""
 
+    def focus_widget(self):
+        """Return the widget that should receive keyboard focus for this
+        step (e.g. a step with its own arrow-key substates). None = let
+        the flow keep focus for its own state navigation."""
+        return None
+
     def can_advance(self) -> bool:
         return True
 
