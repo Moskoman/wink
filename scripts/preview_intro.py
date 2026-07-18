@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -49,6 +49,7 @@ PULSE_MAX = frac("PULSE_MAX_SCALE")
 KEY = literal("KEY")
 SEG_MS = literal("SEG_MS")
 HOLD_MS = literal("HOLD_MS")
+ORDER = literal("ORDER")
 
 
 def ease(t):  # InOutCubic
@@ -76,6 +77,7 @@ def pose(src, dst, t):
     p = {k: lerp(src[k], dst[k], t) for k in
          ("ball_op", "ball_scale", "brk_op", "spread", "sub_op")}
     p["pulse"] = src["pulse"] or dst["pulse"]
+    p["mask"] = 1.0 if (src.get("mask") or dst.get("mask")) else 0.0
     p["title"], p["tcaret"] = text_reveal(src["title"], dst["title"], t)
     p["sub"], p["scaret"] = text_reveal(src["sub"], dst["sub"], t)
     return p
@@ -117,8 +119,17 @@ def render_pose(p, W, H, scale=3):
         r = core * p["ball_scale"]
         d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(250, 250, 250, round(p["ball_op"] * 255)))
 
-    draw_text(d, cx, cy, p["title"], p["tcaret"], round(F["F_TITLE"] * w), TEXT_PRIMARY, 1.0, scale)
-    draw_text(d, cx, cy + h * F["F_SUB_DY"], p["sub"], p["scaret"], round(F["F_SUB"] * w), TEXT_TERTIARY, p["sub_op"], scale)
+    txt = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    td = ImageDraw.Draw(txt, "RGBA")
+    draw_text(td, cx, cy, p["title"], p["tcaret"], round(F["F_TITLE"] * w), TEXT_PRIMARY, 1.0, scale)
+    draw_text(td, cx, cy + h * F["F_SUB_DY"], p["sub"], p["scaret"], round(F["F_SUB"] * w), TEXT_TERTIARY, p["sub_op"], scale)
+    if p.get("mask", 0) > 0.5:
+        gx = F["F_GAP_X"] * w * p["spread"]
+        gy = F["F_GAP_Y"] * w * p["spread"]
+        mimg = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mimg).rectangle([cx - gx, cy - gy, cx + gx, cy + gy], fill=255)
+        txt.putalpha(ImageChops.multiply(txt.getchannel("A"), mimg))
+    img.alpha_composite(txt)
 
     if p["brk_op"] > 0.01:
         arm = F["F_ARM"] * w
@@ -138,12 +149,12 @@ def render_pose(p, W, H, scale=3):
 
 
 def timeline():
-    """(src_pose, dst_pose, dur_ms) segments + holds, straight through 1->9."""
+    """(src_pose, dst_pose, dur_ms) segments + holds, walking ORDER 1->9."""
     segs = []
-    for n in range(1, 9):
-        segs.append((KEY[n], KEY[n], HOLD_MS.get(n, 0)))   # hold at n
-        segs.append((KEY[n], KEY[n + 1], SEG_MS.get(n, 500)))  # n -> n+1
-    segs.append((KEY[9], KEY[9], 500))
+    for a, b in zip(ORDER, ORDER[1:]):
+        segs.append((KEY[a], KEY[a], HOLD_MS.get(a, 0)))         # hold at a
+        segs.append((KEY[a], KEY[b], SEG_MS.get(min(a, b), 500)))  # a -> b
+    segs.append((KEY[ORDER[-1]], KEY[ORDER[-1]], 400))
     return segs
 
 

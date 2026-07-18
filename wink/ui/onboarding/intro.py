@@ -61,21 +61,26 @@ N_SUBSTATES = 9
 # title, sub, sub_op). Text tweens (type / erase) are derived from the
 # title/sub change between consecutive poses.
 KEY = {
-    1: dict(ball_op=1.0, ball_scale=1.0, pulse=True,  brk_op=0.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
-    2: dict(ball_op=1.0, ball_scale=0.5, pulse=True,  brk_op=0.0, spread=0.00, title="",     sub="",                  sub_op=1.0),
-    3: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=0.40, title="",     sub="",                  sub_op=1.0),
-    4: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
-    5: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title=";)",   sub="",                  sub_op=1.0),
-    6: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="Wink", sub="",                  sub_op=1.0),
-    7: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="Wink", sub="click to continue", sub_op=1.0),
-    8: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=0.25, title="Wink", sub="click to continue", sub_op=0.3),
-    9: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=0.0, spread=0.25, title="",     sub="",                  sub_op=0.3),
+    1: dict(ball_op=1.0, ball_scale=1.0, pulse=True,  brk_op=0.0, spread=1.00, title="",     sub="",                  sub_op=1.0, mask=0),
+    2: dict(ball_op=1.0, ball_scale=0.5, pulse=True,  brk_op=0.0, spread=0.00, title="",     sub="",                  sub_op=1.0, mask=0),
+    3: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=0.40, title="",     sub="",                  sub_op=1.0, mask=0),
+    4: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="",     sub="",                  sub_op=1.0, mask=0),
+    5: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title=";)",   sub="",                  sub_op=1.0, mask=0),
+    6: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="Wink", sub="",                  sub_op=1.0, mask=0),
+    7: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="Wink", sub="click to continue", sub_op=1.0, mask=0),
+    # exit: arrows converge corners -> centre; a clip mask hides any text
+    # outside the shrinking arrow-square, so "Wink" is eaten inward.
+    8: dict(ball_op=1.0, ball_scale=0.5, pulse=False, brk_op=0.0, spread=0.00, title="Wink", sub="click to continue", sub_op=1.0, mask=1),
+    9: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=0.0, spread=0.00, title="Wink", sub="click to continue", sub_op=1.0, mask=1),
 }
 
-# Transition durations, keyed by the STARTING pose (n -> n+1), in ms.
-SEG_MS = {1: 500, 2: 500, 3: 550, 4: 650, 5: 800, 6: 700, 7: 500, 8: 500}
+# The poses actually visited, in order. Pose 4 (arrows fully spread, no
+# text) was only illustrative -- the animation moves straight 3 -> 5.
+ORDER = [1, 2, 3, 5, 6, 7, 8, 9]
+# Transition durations, keyed by the LOWER of the two pose ids, in ms.
+SEG_MS = {1: 500, 2: 500, 3: 800, 5: 800, 6: 700, 7: 650, 8: 350}
 # Hold after arriving at a pose before the next auto step (ms). Absent = 0.
-HOLD_MS = {1: 600, 2: 200, 3: 150, 4: 250, 5: 500, 6: 450}
+HOLD_MS = {1: 600, 2: 200, 3: 150, 5: 500, 6: 450}
 AUTO_STOP = 7  # auto-play pauses here and waits for the click
 
 
@@ -170,12 +175,21 @@ class IntroSequence(QWidget):
         if self._pos >= AUTO_STOP:
             self._mode = "idle"          # wait for the click
             return
-        self._start_tween(self._pos + 1, "auto")
+        nxt = self._step_pose(self._pos, +1)
+        if nxt is None:
+            self._mode = "idle"
+            return
+        self._start_tween(nxt, "auto")
 
     def _exit_step(self, gen):
         if gen != self._gen or self._mode != "exit":
             return
-        self._start_tween(self._pos + 1, "exit")
+        nxt = self._step_pose(self._pos, +1)
+        if nxt is None:
+            if self._on_advance:
+                self._on_advance()
+            return
+        self._start_tween(nxt, "exit")
 
     def _on_pulse(self, v):
         self._pulse_t = float(v)
@@ -196,19 +210,23 @@ class IntroSequence(QWidget):
         else:
             super().keyPressEvent(event)
 
+    def _step_pose(self, pos, d):
+        """The pose d steps away from `pos` along ORDER, or None past an end."""
+        i = ORDER.index(pos) if pos in ORDER else 0
+        j = i + d
+        return ORDER[j] if 0 <= j < len(ORDER) else None
+
     def _manual(self, d):
         self._gen += 1                   # cancel any auto chain
         self._tween.stop()
-        n = self._pos + d
-        if n < 1:
-            if self._on_back:
+        nxt = self._step_pose(self._pos, d)
+        if nxt is None:
+            if d < 0 and self._on_back:
                 self._on_back()
-            return
-        if n > N_SUBSTATES:
-            if self._on_advance:
+            elif d > 0 and self._on_advance:
                 self._on_advance()
             return
-        self._start_tween(n, "manual")
+        self._start_tween(nxt, "manual")
 
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
@@ -288,11 +306,21 @@ class IntroSequence(QWidget):
             p.setBrush(solid)
             p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
 
-        # title / subtitle (painted before brackets so arrows can mask them)
+        # title / subtitle. During the exit the arrows act as a mask: only
+        # text INSIDE the square they bound (corners at cx +/- gap) renders,
+        # so the name is eaten inward as they converge.
         title, tcaret = self._text_reveal("title")
         sub, scaret = self._text_reveal("sub")
+        mask_on = bool(self._src.get("mask") or self._dst.get("mask"))
+        if mask_on:
+            gx = F_GAP_X * w * spread
+            gy = F_GAP_Y * w * spread
+            p.save()
+            p.setClipRect(QRectF(cx - gx, cy - gy, 2 * gx, 2 * gy), Qt.IntersectClip)
         self._draw_text(p, title, 1.0, cx, cy, F_TITLE, COLORS.text_primary, QFont.Light, tcaret)
         self._draw_text(p, sub, sub_op, cx, cy + h * F_SUB_DY, F_SUB, COLORS.text_tertiary, QFont.Light, scaret)
+        if mask_on:
+            p.restore()
 
         if brk_op > 0.01:
             self._draw_brackets(p, cx, cy, brk_op, spread)
