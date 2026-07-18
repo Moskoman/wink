@@ -46,6 +46,7 @@ def literal(name):
 F = {k: frac(k) for k in ["F_CY", "F_CORE", "F_ARM", "F_THICK", "F_GAP_X",
                           "F_GAP_Y", "F_TITLE", "F_SUB", "F_SUB_DY"]}
 PULSE_MAX = frac("PULSE_MAX_SCALE")
+FUSE_KNEE = frac("FUSE_KNEE")
 KEY = literal("KEY")
 SEG_MS = literal("SEG_MS")
 HOLD_MS = literal("HOLD_MS")
@@ -132,16 +133,19 @@ def render_pose(p, W, H, scale=3):
     img.alpha_composite(txt)
 
     if p["brk_op"] > 0.01:
-        arm = F["F_ARM"] * w
-        thick = arm * F["F_THICK"]
+        arm_full = F["F_ARM"] * w
+        thick = arm_full * F["F_THICK"]
         r = thick / 2.0
+        fuse = 1.0 - min(1.0, p["spread"] / FUSE_KNEE)
+        arm = max(thick, arm_full * (1.0 - fuse))
+        off = fuse * thick / 2.0
         gx = F["F_GAP_X"] * w * p["spread"]
         gy = F["F_GAP_Y"] * w * p["spread"]
         col = (250, 250, 250, round(p["brk_op"] * 255))
-        tlx, tly = cx - gx, cy - gy
+        tlx, tly = cx - gx - off, cy - gy - off
         d.rounded_rectangle([tlx, tly, tlx + arm, tly + thick], r, fill=col)
         d.rounded_rectangle([tlx, tly, tlx + thick, tly + arm], r, fill=col)
-        brx, bry = cx + gx, cy + gy
+        brx, bry = cx + gx + off, cy + gy + off
         d.rounded_rectangle([brx - arm, bry - thick, brx, bry], r, fill=col)
         d.rounded_rectangle([brx - thick, bry - arm, brx, bry], r, fill=col)
 

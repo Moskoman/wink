@@ -48,6 +48,8 @@ F_GAP_Y = 0.082      # bracket half-gap Y (outer-corner position)
 F_TITLE = 0.0496     # ";)" / "Wink" font px (-20%)
 F_SUB = 0.024        # subtitle font px (-20%)
 F_SUB_DY = 0.114     # subtitle offset below centre
+FUSE_KNEE = 0.5      # below this spread, arm length shrinks so the
+                     # closing arrows fuse into a small circle, not a cross
 
 # main-tab pulse parameters (mirrors PulseDot on the main window)
 PULSE_MAX_SCALE = 2.4
@@ -70,7 +72,7 @@ KEY = {
     7: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="Wink", sub="click to continue", sub_op=1.0, mask=0),
     # exit: arrows converge corners -> centre; a clip mask hides any text
     # outside the shrinking arrow-square, so "Wink" is eaten inward.
-    8: dict(ball_op=1.0, ball_scale=0.5, pulse=False, brk_op=0.0, spread=0.00, title="Wink", sub="click to continue", sub_op=1.0, mask=1),
+    8: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=0.00, title="Wink", sub="click to continue", sub_op=1.0, mask=1),
     9: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=0.0, spread=0.00, title="Wink", sub="click to continue", sub_op=1.0, mask=1),
 }
 
@@ -341,16 +343,25 @@ class IntroSequence(QWidget):
 
     def _draw_brackets(self, p, cx, cy, brk_op, spread):
         w = self.width()
-        arm = F_ARM * w
-        thick = arm * F_THICK
+        arm_full = F_ARM * w
+        thick = arm_full * F_THICK
         r = thick / 2.0
+        # Near the centre the four L's would overlap into a messy cross;
+        # shrink the arm as they close in so each bracket collapses to a
+        # small circle (arm never shorter than the stroke thickness), and
+        # they fuse instead of crossing.
+        fuse = 1.0 - min(1.0, spread / FUSE_KNEE)
+        arm = max(thick, arm_full * (1.0 - fuse))
+        # As they fuse, recentre each collapsed bracket on its own corner so
+        # the two meet as ONE circle at screen centre, not an offset figure-8.
+        off = fuse * thick / 2.0
         gap_x = F_GAP_X * w * spread
         gap_y = F_GAP_Y * w * spread
         col = QColor(WHITE); col.setAlphaF(brk_op)
         p.setBrush(col)
-        tlx, tly = cx - gap_x, cy - gap_y
+        tlx, tly = cx - gap_x - off, cy - gap_y - off
         p.drawRoundedRect(QRectF(tlx, tly, arm, thick), r, r)
         p.drawRoundedRect(QRectF(tlx, tly, thick, arm), r, r)
-        brx, bry = cx + gap_x, cy + gap_y
+        brx, bry = cx + gap_x + off, cy + gap_y + off
         p.drawRoundedRect(QRectF(brx - arm, bry - thick, arm, thick), r, r)
         p.drawRoundedRect(QRectF(brx - thick, bry - arm, thick, arm), r, r)
