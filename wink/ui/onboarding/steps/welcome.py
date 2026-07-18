@@ -13,7 +13,7 @@ Welcome step -- two substates.
 
 import os
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -114,13 +114,24 @@ class WelcomeStep(OnboardingStep):
 
     # -- interaction ----------------------------------------------------------
 
-    def mousePressEvent(self, event):
-        if self._substate == 1 and event.button() == Qt.LeftButton:
-            self._go_to_intro()
-        else:
-            super().mousePressEvent(event)
+    def on_enter(self):
+        # Click ANYWHERE in the app window (not just this widget) advances.
+        if self._substate == 1:
+            QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if (self._substate == 1
+                and event.type() == QEvent.MouseButtonPress
+                and isinstance(obj, QWidget)):
+            win = self.window()
+            if win is not None and (obj is win or win.isAncestorOf(obj)):
+                self._go_to_intro()
+        return False  # never consume -- title-bar buttons still work
 
     def _go_to_intro(self):
+        if self._substate != 1:
+            return
+        QApplication.instance().removeEventFilter(self)
         self._substate = 2
         # crossfade landing -> intro
         eff = QGraphicsOpacityEffect(self._pages)
