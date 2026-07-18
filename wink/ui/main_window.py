@@ -234,7 +234,8 @@ class MainWindow(QWidget):
         # The title bar is OUTSIDE the root stack -- it never moves, which
         # is what makes the onboarding -> main hand-off read as the same
         # window. Everything below it swaps via the root stack.
-        body.addWidget(self._build_title_bar())
+        self._titlebar = self._build_title_bar()
+        body.addWidget(self._titlebar)
 
         self._root = QStackedWidget()
         self._root.addWidget(self._build_main_page())   # index 0: the app
@@ -288,6 +289,13 @@ class MainWindow(QWidget):
         flow = OnboardingFlow(steps, on_complete=self._on_onboarding_complete,
                               cfg=self.cfg, font=self._font)
         self.show_onboarding(flow)
+
+    def set_titlebar_visible(self, visible: bool):
+        """Cover/reveal the title bar -- the onboarding intro hides it so
+        the animation owns the entire card, then restores it before
+        handing off to the app."""
+        if hasattr(self, "_titlebar"):
+            self._titlebar.setVisible(visible)
 
     def _on_onboarding_complete(self):
         self.cfg["onboarding_complete"] = True
