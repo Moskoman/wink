@@ -62,7 +62,7 @@ N_SUBSTATES = 9
 # title/sub change between consecutive poses.
 KEY = {
     1: dict(ball_op=1.0, ball_scale=1.0, pulse=True,  brk_op=0.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
-    2: dict(ball_op=1.0, ball_scale=0.5, pulse=True,  brk_op=0.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
+    2: dict(ball_op=1.0, ball_scale=0.5, pulse=True,  brk_op=0.0, spread=0.00, title="",     sub="",                  sub_op=1.0),
     3: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=0.40, title="",     sub="",                  sub_op=1.0),
     4: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
     5: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title=";)",   sub="",                  sub_op=1.0),
