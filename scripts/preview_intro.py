@@ -1,17 +1,18 @@
-"""Pillow preview of the intro frames (no Qt needed).
+"""Pillow preview of the intro -- static poses AND the animated timeline.
 
-Mirrors IntroSequence.paintEvent geometry EXACTLY, reading the F_*
-fraction constants straight from wink/ui/onboarding/intro.py so the
-preview can never drift from the real values. Uses the bundled
-Inter-Light TTF for the text. Font rasterization differs slightly from
-Qt, but positions/sizes are faithful -- good enough to check layout
-against the mockups without launching the app.
+Parses the F_* fractions, the KEY pose table and SEG_MS/HOLD_MS straight
+out of wink/ui/onboarding/intro.py (no Qt needed) and reimplements the
+same interpolation, so the preview can't drift from the real code.
 
-    python scripts/preview_intro.py 7 out.png [W H]
+    python scripts/preview_intro.py 7 out.png [W H]      # a single pose
+    python scripts/preview_intro.py gif out.gif [W H]    # the whole timeline
 """
+import ast
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -20,7 +21,6 @@ ROOT = os.path.join(HERE, "..")
 INTRO = os.path.join(ROOT, "wink", "ui", "onboarding", "intro.py")
 FONT_LIGHT = os.path.join(ROOT, "wink", "ui", "assets", "fonts", "Inter-Light.ttf")
 
-# colors from design_tokens (kept literal here to avoid importing Qt-side code)
 BG_APP = "#121212"
 BORDER = "#2d2d2d"
 WHITE = "#fafafa"
@@ -28,73 +28,149 @@ TEXT_PRIMARY = "#f5f5f5"
 TEXT_TERTIARY = "#6e6e6e"
 RADII_LG = 16
 
-
-def load_fracs():
-    src = open(INTRO, encoding="utf-8").read()
-    keys = ["F_CY", "F_CORE", "F_ARM", "F_THICK", "F_GAP_X", "F_GAP_Y",
-            "F_TITLE", "F_SUB", "F_SUB_DY"]
-    f = {}
-    for k in keys:
-        m = re.search(rf"^{k}\s*=\s*([0-9.]+)", src, re.M)
-        f[k] = float(m.group(1))
-    return f
+SRC = open(INTRO, encoding="utf-8").read()
 
 
-def rrect(draw, box, r, fill):
-    draw.rounded_rectangle(box, radius=r, fill=fill)
+def frac(name):
+    return float(re.search(rf"^{name}\s*=\s*([0-9.]+)", SRC, re.M).group(1))
 
 
-def text_centered(draw, cx, cy, text, px, color):
+def literal(name):
+    for node in ast.parse(SRC).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name:
+            return eval(compile(ast.Expression(node.value), "<k>", "eval"),
+                        {"__builtins__": {"dict": dict}})
+    raise KeyError(name)
+
+
+F = {k: frac(k) for k in ["F_CY", "F_CORE", "F_ARM", "F_THICK", "F_GAP_X",
+                          "F_GAP_Y", "F_TITLE", "F_SUB", "F_SUB_DY"]}
+PULSE_MAX = frac("PULSE_MAX_SCALE")
+KEY = literal("KEY")
+SEG_MS = literal("SEG_MS")
+HOLD_MS = literal("HOLD_MS")
+
+
+def ease(t):  # InOutCubic
+    return 4 * t ** 3 if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def text_reveal(a, b, t):
+    if a == b:
+        return a, False
+    if a == "":
+        return b[:round(t * len(b))], 0.0 < t < 1.0
+    if b == "":
+        return a[:round((1 - t) * len(a))], 0.0 < t < 1.0
+    if t < 0.5:
+        return a[:round((1 - 2 * t) * len(a))], True
+    return b[:round((2 * t - 1) * len(b))], True
+
+
+def pose(src, dst, t):
+    """Interpolated numeric pose + revealed text between two KEY dicts."""
+    p = {k: lerp(src[k], dst[k], t) for k in
+         ("ball_op", "ball_scale", "brk_op", "spread", "sub_op")}
+    p["pulse"] = src["pulse"] or dst["pulse"]
+    p["title"], p["tcaret"] = text_reveal(src["title"], dst["title"], t)
+    p["sub"], p["scaret"] = text_reveal(src["sub"], dst["sub"], t)
+    return p
+
+
+def draw_text(d, cx, cy, text, caret, px, color, op, scale):
+    if op <= 0.01 or (not text and not caret):
+        return
+    s = text + ("|" if caret else "")
     font = ImageFont.truetype(FONT_LIGHT, px)
-    bb = draw.textbbox((0, 0), text, font=font)
+    bb = d.textbbox((0, 0), s, font=font)
     tw, th = bb[2] - bb[0], bb[3] - bb[1]
-    draw.text((cx - tw / 2 - bb[0], cy - th / 2 - bb[1]), text, font=font, fill=color)
+    col = tuple(round(int(color[i:i + 2], 16)) for i in (1, 3, 5))
+    d.text((cx - tw / 2 - bb[0], cy - th / 2 - bb[1]), s, font=font,
+           fill=col + (round(op * 255),))
 
 
-def render(sub, path, W, H):
-    F = load_fracs()
-    scale = 3  # supersample for crisp AA, downscale at the end
+def render_pose(p, W, H, scale=3):
     w, h = W * scale, H * scale
-    img = Image.new("RGB", (w, h), BG_APP)
-    d = ImageDraw.Draw(img)
-    # card border
+    img = Image.new("RGBA", (w, h), BG_APP)
+    d = ImageDraw.Draw(img, "RGBA")
     d.rounded_rectangle([1, 1, w - 2, h - 2], radius=RADII_LG * scale, outline=BORDER, width=scale)
-
     cx, cy = w / 2.0, h * F["F_CY"]
+    core = F["F_CORE"] * w
 
-    # frame content -- substate 7: Wink + brackets + subtitle
-    title = {5: ";)", 6: "Wink", 7: "Wink", 8: "Wink"}.get(sub, "")
-    subtitle = "click to continue" if sub in (7, 8) else ""
-    show_brk = sub in (3, 4, 5, 6, 7, 8)
-    spread = {3: 0.4, 8: 0.25}.get(sub, 1.0)
+    if p["ball_op"] > 0.01:
+        if p["pulse"]:
+            base = core * p["ball_scale"]
+            for i in range(2):
+                phase = (0.25 + i / 2.0) % 1.0
+                eased = 1.0 - (1.0 - phase) ** 2
+                rr = base * (1.0 + eased * (PULSE_MAX - 1.0))
+                a = 0.55 * (1.0 - phase) * p["ball_op"]
+                ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                od = ImageDraw.Draw(ov)
+                od.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=(250, 250, 250, round(a * 255)))
+                img.alpha_composite(ov)
+                d = ImageDraw.Draw(img, "RGBA")
+        r = core * p["ball_scale"]
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(250, 250, 250, round(p["ball_op"] * 255)))
 
-    if title:
-        text_centered(d, cx, cy, title, round(F["F_TITLE"] * w), TEXT_PRIMARY)
-    if subtitle:
-        text_centered(d, cx, cy + h * F["F_SUB_DY"], subtitle,
-                      round(F["F_SUB"] * w), TEXT_TERTIARY)
+    draw_text(d, cx, cy, p["title"], p["tcaret"], round(F["F_TITLE"] * w), TEXT_PRIMARY, 1.0, scale)
+    draw_text(d, cx, cy + h * F["F_SUB_DY"], p["sub"], p["scaret"], round(F["F_SUB"] * w), TEXT_TERTIARY, p["sub_op"], scale)
 
-    if show_brk:
-        arm = F["F_ARM"] * w * spread
+    if p["brk_op"] > 0.01:
+        arm = F["F_ARM"] * w
         thick = arm * F["F_THICK"]
         r = thick / 2.0
-        gx = F["F_GAP_X"] * w * spread
-        gy = F["F_GAP_Y"] * w * spread
+        gx = F["F_GAP_X"] * w * p["spread"]
+        gy = F["F_GAP_Y"] * w * p["spread"]
+        col = (250, 250, 250, round(p["brk_op"] * 255))
         tlx, tly = cx - gx, cy - gy
-        rrect(d, [tlx, tly, tlx + arm, tly + thick], r, WHITE)
-        rrect(d, [tlx, tly, tlx + thick, tly + arm], r, WHITE)
+        d.rounded_rectangle([tlx, tly, tlx + arm, tly + thick], r, fill=col)
+        d.rounded_rectangle([tlx, tly, tlx + thick, tly + arm], r, fill=col)
         brx, bry = cx + gx, cy + gy
-        rrect(d, [brx - arm, bry - thick, brx, bry], r, WHITE)
-        rrect(d, [brx - thick, bry - arm, brx, bry], r, WHITE)
+        d.rounded_rectangle([brx - arm, bry - thick, brx, bry], r, fill=col)
+        d.rounded_rectangle([brx - thick, bry - arm, brx, bry], r, fill=col)
 
-    img = img.resize((W, H), Image.LANCZOS)
-    img.save(path)
-    print(f"substate {sub} -> {path} ({W}x{H})  fracs={F}")
+    return img.convert("RGB").resize((W, H), Image.LANCZOS)
+
+
+def timeline():
+    """(src_pose, dst_pose, dur_ms) segments + holds, straight through 1->9."""
+    segs = []
+    for n in range(1, 9):
+        segs.append((KEY[n], KEY[n], HOLD_MS.get(n, 0)))   # hold at n
+        segs.append((KEY[n], KEY[n + 1], SEG_MS.get(n, 500)))  # n -> n+1
+    segs.append((KEY[9], KEY[9], 500))
+    return segs
+
+
+def render_gif(path, W, H, dt=40):
+    frames = []
+    for src, dst, dur in timeline():
+        steps = max(1, round(dur / dt))
+        for i in range(steps):
+            t = ease((i + 1) / steps) if src is not dst else 1.0
+            frames.append(render_pose(pose(src, dst, t), W, H))
+    tmp = tempfile.mkdtemp()
+    paths = []
+    for i, fr in enumerate(frames):
+        fp = os.path.join(tmp, f"{i:04d}.png")
+        fr.save(fp)
+        paths.append(fp)
+    subprocess.run(["convert", "-delay", str(dt // 10), "-loop", "0"] + paths + [path], check=True)
+    print(f"gif -> {path} ({W}x{H}, {len(frames)} frames)")
 
 
 if __name__ == "__main__":
-    sub = int(sys.argv[1]) if len(sys.argv) > 1 else 7
-    path = sys.argv[2] if len(sys.argv) > 2 else "intro_preview.png"
+    arg = sys.argv[1] if len(sys.argv) > 1 else "7"
+    out = sys.argv[2] if len(sys.argv) > 2 else "intro_preview.png"
     W = int(sys.argv[3]) if len(sys.argv) > 3 else 683
     H = int(sys.argv[4]) if len(sys.argv) > 4 else 723
-    render(sub, path, W, H)
+    if arg == "gif":
+        render_gif(out, W, H)
+    else:
+        render_pose(pose(KEY[int(arg)], KEY[int(arg)], 1.0), W, H).save(out)
+        print(f"pose {arg} -> {out} ({W}x{H})")

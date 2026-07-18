@@ -1,30 +1,30 @@
 """
 intro.py
 
-The Welcome (state 1) intro, built as NINE SUBSTATES you step through
-with the arrow keys (Right/Down = next, Left/Up = previous). Static poses
-first; the animation between them comes later.
+The Welcome (state 1) intro. NINE poses (keyframes) that the sequence
+tweens between:
 
-  1. The main-tab PULSE (a white dot with soft radiating rings -- the
-     exact same style as the status dot on the main tab). Ball size
-     matched to the mockup.
-  2. Ball contracts (small solid dot, no rings).
-  3. Ball becomes the arrows, partway out.
-  4. Arrows form the logo.
-  5. Logo + ";)".
-  6. Logo + "Wink".
-  7. Logo + "Wink" + "click to continue".
-  8. Arrows converging back over the name (subtitle fading).
-  9. Empty (arrows gone) -> advancing past here hands off to the next
-     state.
+  1. The main-tab PULSE (white dot + soft radiating rings).
+  2. Ball contracts (small solid dot, still pulsing).
+  3. Ball dissolves into the arrows, partway out.
+  4. Arrows spread to form the logo.
+  5. Logo + ";)"      (typed in)
+  6. ";)" -> "Wink"   (erased, retyped)
+  7. Logo + "Wink" + "click to continue" (subtitle typed in) -- HOLDS here.
+  8. Arrows converge back over the name, subtitle fades. (on click)
+  9. Arrows vanish, name erased -> hand off to the next state.
 
-All sizes are FRACTIONS of the widget so the layout matches the mockups
-at any window size.
+PLAYBACK: on reset the sequence auto-plays 1 -> 7 and waits. A click
+(anywhere) at 7 plays 7 -> 9 and advances. Arrow keys still work as a
+manual scrub for tuning: Right/Down = next pose, Left/Up = previous
+(each a single tweened transition), so any frame can be inspected.
+
+Timing/easing live in SEG_MS / HOLD_MS / the easing constants below --
+all placeholder defaults, meant to be tuned. All sizes are FRACTIONS of
+the widget so the layout matches the mockups at any window size.
 """
 
-import math
-
-from PySide6.QtCore import QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
@@ -57,6 +57,31 @@ PULSE_MS = 6400      # 25% speed (4x slower)
 
 N_SUBSTATES = 9
 
+# Per-pose numeric state. (ball_op, ball_scale, pulse, brk_op, brk_spread,
+# title, sub, sub_op). Text tweens (type / erase) are derived from the
+# title/sub change between consecutive poses.
+KEY = {
+    1: dict(ball_op=1.0, ball_scale=1.0, pulse=True,  brk_op=0.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
+    2: dict(ball_op=1.0, ball_scale=0.5, pulse=True,  brk_op=0.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
+    3: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=0.40, title="",     sub="",                  sub_op=1.0),
+    4: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="",     sub="",                  sub_op=1.0),
+    5: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title=";)",   sub="",                  sub_op=1.0),
+    6: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="Wink", sub="",                  sub_op=1.0),
+    7: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=1.00, title="Wink", sub="click to continue", sub_op=1.0),
+    8: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=1.0, spread=0.25, title="Wink", sub="click to continue", sub_op=0.3),
+    9: dict(ball_op=0.0, ball_scale=0.5, pulse=False, brk_op=0.0, spread=0.25, title="",     sub="",                  sub_op=0.3),
+}
+
+# Transition durations, keyed by the STARTING pose (n -> n+1), in ms.
+SEG_MS = {1: 500, 2: 500, 3: 550, 4: 650, 5: 800, 6: 700, 7: 500, 8: 500}
+# Hold after arriving at a pose before the next auto step (ms). Absent = 0.
+HOLD_MS = {1: 600, 2: 200, 3: 150, 4: 250, 5: 500, 6: 450}
+AUTO_STOP = 7  # auto-play pauses here and waits for the click
+
+
+def _lerp(a, b, t):
+    return a + (b - a) * t
+
 
 class IntroSequence(QWidget):
     def __init__(self, on_advance=None, on_back=None, font="", parent=None):
@@ -66,7 +91,10 @@ class IntroSequence(QWidget):
         self._font = font or TYPE.family
         self.setFocusPolicy(Qt.StrongFocus)
 
-        self._sub = 1
+        self._pos = 1            # last settled pose
+        self._gen = 0            # invalidates stale timers/tweens on reset
+        self._mode = "idle"      # idle | auto | manual | exit
+
         self._pulse_t = 0.0
         self._pulse_anim = QVariantAnimation(self)
         self._pulse_anim.setStartValue(0.0)
@@ -75,98 +103,103 @@ class IntroSequence(QWidget):
         self._pulse_anim.setLoopCount(-1)
         self._pulse_anim.valueChanged.connect(self._on_pulse)
 
-        # static pose params
-        self.ball_op = 0.0
-        self.ball_scale = 1.0
-        self.pulse_on = False
-        self.brk_op = 0.0
-        self.brk_scale = 1.0
-        self.brk_spread = 1.0
-        self.title = ""
-        self.title_op = 1.0
-        self.sub = ""
-        self.sub_op = 1.0
+        self._tween = QVariantAnimation(self)
+        self._tween.setStartValue(0.0)
+        self._tween.setEndValue(1.0)
+        self._tween.valueChanged.connect(self._on_tween)
+        self._tween.finished.connect(self._on_tween_done)
 
-    # -- substate control -----------------------------------------------------
+        self._src = KEY[1]
+        self._dst = KEY[1]
+        self._t = 0.0            # eased progress of the current tween
+        self._raw_t = 0.0        # linear progress (for text reveal)
+
+    # -- lifecycle ------------------------------------------------------------
 
     def reset(self):
-        self.set_substate(1)
-
-    def set_substate(self, n):
-        self._sub = max(1, min(N_SUBSTATES, n))
-        self._apply(self._sub)
+        """Restart from pose 1 and auto-play to the hold point."""
+        self._gen += 1
+        self._tween.stop()
+        self._pos = 1
+        self._src = self._dst = KEY[1]
+        self._t = self._raw_t = 1.0
+        self._pulse_anim.start()
+        self._mode = "auto"
+        gen = self._gen
+        QTimer.singleShot(HOLD_MS.get(1, 0), lambda: self._auto_step(gen))
         self.update()
 
-    def _apply(self, n):
-        # defaults
-        self.ball_op = 0.0
-        self.ball_scale = 1.0
-        self.brk_op = 0.0
-        self.brk_scale = 1.0
-        self.brk_spread = 1.0
-        self.title = ""
-        self.title_op = 1.0
-        self.sub = ""
-        self.sub_op = 1.0
-        self.pulse_on = False
-        self._pulse_anim.stop()
+    # -- tweening -------------------------------------------------------------
 
-        if n == 1:                       # the main-tab pulse
-            self.ball_op = 1.0
-            self.pulse_on = True
-            self._pulse_anim.start()
-        elif n == 2:                     # ball contracts, still pulsing
-            self.ball_op = 1.0
-            self.ball_scale = 0.5
-            self.pulse_on = True
-            self._pulse_anim.start()
-        elif n == 3:                     # ball -> arrows, partway out
-            self.brk_op = 1.0
-            self.brk_spread = 0.4
-        elif n == 4:                     # arrows form the logo
-            self.brk_op = 1.0
-        elif n == 5:                     # + ";)"
-            self.brk_op = 1.0
-            self.title = ";)"
-        elif n == 6:                     # + "Wink"
-            self.brk_op = 1.0
-            self.title = "Wink"
-        elif n == 7:                     # + "click to continue"
-            self.brk_op = 1.0
-            self.title = "Wink"
-            self.sub = "click to continue"
-        elif n == 8:                     # arrows converge over the name
-            self.brk_op = 1.0
-            self.brk_spread = 0.25
-            self.title = "Wink"
-            self.sub = "click to continue"
-            self.sub_op = 0.3
-        elif n == 9:                     # empty
-            pass
+    def _start_tween(self, target, mode):
+        target = max(1, min(N_SUBSTATES, target))
+        self._src = KEY[self._pos]
+        self._dst = KEY[target]
+        self._pending = target
+        self._mode = mode
+        self._tween.stop()
+        dur = SEG_MS.get(min(self._pos, target), 500)
+        self._tween.setDuration(max(1, dur))
+        self._tween.setEasingCurve(QEasingCurve.InOutCubic)
+        self._tween.start()
+
+    def _on_tween(self, v):
+        self._raw_t = float(v)
+        self._t = float(v)  # QEasingCurve already applied by the animation
+        self.update()
+
+    def _on_tween_done(self):
+        self._pos = self._pending
+        self._t = self._raw_t = 1.0
+        self._src = self._dst = KEY[self._pos]
+        if self._mode == "auto":
+            gen = self._gen
+            QTimer.singleShot(HOLD_MS.get(self._pos, 0), lambda: self._auto_step(gen))
+        elif self._mode == "exit":
+            gen = self._gen
+            if self._pos >= N_SUBSTATES:
+                if self._on_advance:
+                    self._on_advance()
+            else:
+                QTimer.singleShot(120, lambda: self._exit_step(gen))
+        self.update()
+
+    def _auto_step(self, gen):
+        if gen != self._gen or self._mode != "auto":
+            return
+        if self._pos >= AUTO_STOP:
+            self._mode = "idle"          # wait for the click
+            return
+        self._start_tween(self._pos + 1, "auto")
+
+    def _exit_step(self, gen):
+        if gen != self._gen or self._mode != "exit":
+            return
+        self._start_tween(self._pos + 1, "exit")
 
     def _on_pulse(self, v):
         self._pulse_t = float(v)
-        self.update()
+        if self._live_pulse():
+            self.update()
+
+    def _live_pulse(self):
+        return self._src.get("pulse") or self._dst.get("pulse")
 
     # -- navigation -----------------------------------------------------------
 
     def keyPressEvent(self, event):
         k = event.key()
         if k in (Qt.Key_Right, Qt.Key_Down):
-            self._go(1); event.accept()
+            self._manual(+1); event.accept()
         elif k in (Qt.Key_Left, Qt.Key_Up):
-            self._go(-1); event.accept()
+            self._manual(-1); event.accept()
         else:
             super().keyPressEvent(event)
 
-    def mousePressEvent(self, event):
-        if self._sub == 7 and event.button() == Qt.LeftButton:
-            self._go(1)
-        else:
-            super().mousePressEvent(event)
-
-    def _go(self, d):
-        n = self._sub + d
+    def _manual(self, d):
+        self._gen += 1                   # cancel any auto chain
+        self._tween.stop()
+        n = self._pos + d
         if n < 1:
             if self._on_back:
                 self._on_back()
@@ -175,17 +208,48 @@ class IntroSequence(QWidget):
             if self._on_advance:
                 self._on_advance()
             return
-        self.set_substate(n)
+        self._start_tween(n, "manual")
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        # A click is "continue": once the name is up (>=6), play the exit.
+        if self._pos >= 6 and self._mode in ("idle", "auto"):
+            self._gen += 1
+            self._tween.stop()
+            self._mode = "exit"
+            self._exit_step(self._gen)
+        else:
+            super().mousePressEvent(event)
 
     # -- painting -------------------------------------------------------------
+
+    def _num(self, key):
+        return _lerp(self._src[key], self._dst[key], self._t)
+
+    def _text_reveal(self, key):
+        """(visible_text, caret) for a title/sub tween."""
+        a, b = self._src[key], self._dst[key]
+        t = self._raw_t
+        if a == b:
+            return a, False
+        if a == "":                       # type b in
+            k = round(t * len(b))
+            return b[:k], 0.0 < t < 1.0
+        if b == "":                       # erase a
+            k = round((1.0 - t) * len(a))
+            return a[:k], 0.0 < t < 1.0
+        if t < 0.5:                        # erase a, then type b
+            k = round((1.0 - 2.0 * t) * len(a))
+            return a[:k], True
+        k = round((2.0 * t - 1.0) * len(b))
+        return b[:k], True
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        # Rounded solid card (the overlay covers the whole frame incl. the
-        # title bar; draw the shell's rounded corners + border so it reads
-        # as one solid card, not a square patch).
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath(); path.addRoundedRect(rect, RADII.lg, RADII.lg)
         p.fillPath(path, QColor(COLORS.bg_app))
@@ -193,41 +257,48 @@ class IntroSequence(QWidget):
         p.setPen(pen); p.setBrush(Qt.NoBrush); p.drawPath(path)
         p.setPen(Qt.NoPen)
         p.setClipPath(path)
+
         w, h = self.width(), self.height()
         cx, cy = w / 2.0, h * F_CY
         core = F_CORE * w
 
-        # ball + (substate 1) main-tab pulse rings
-        if self.ball_op > 0.01:
-            if self.pulse_on:
-                base = core * self.ball_scale
+        ball_op = self._num("ball_op")
+        ball_scale = self._num("ball_scale")
+        brk_op = self._num("brk_op")
+        spread = self._num("spread")
+        sub_op = self._num("sub_op")
+
+        # ball + main-tab pulse rings (rings fade with the ball)
+        if ball_op > 0.01:
+            if self._live_pulse():
+                base = core * ball_scale
                 for i in range(PULSE_RINGS):
                     phase = (self._pulse_t + i / PULSE_RINGS) % 1.0
                     eased = 1.0 - (1.0 - phase) ** 2
                     rr = base * (1.0 + eased * (PULSE_MAX_SCALE - 1.0))
-                    a = PULSE_OPACITY * (1.0 - phase)
+                    a = PULSE_OPACITY * (1.0 - phase) * ball_op
                     grad = QRadialGradient(cx, cy, rr)
                     c0 = QColor(WHITE); c0.setAlphaF(a)
                     c1 = QColor(WHITE); c1.setAlphaF(0.0)
                     grad.setColorAt(0.0, c0); grad.setColorAt(0.55, c0); grad.setColorAt(1.0, c1)
                     p.setBrush(grad)
                     p.drawEllipse(QRectF(cx - rr, cy - rr, rr * 2, rr * 2))
-            r = core * self.ball_scale
-            solid = QColor(WHITE); solid.setAlphaF(self.ball_op)
+            r = core * ball_scale
+            solid = QColor(WHITE); solid.setAlphaF(ball_op)
             p.setBrush(solid)
             p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
 
         # title / subtitle (painted before brackets so arrows can mask them)
-        self._draw_text(p, self.title, self.title_op, cx, cy, F_TITLE,
-                        COLORS.text_primary, QFont.Light)
-        self._draw_text(p, self.sub, self.sub_op, cx, cy + h * F_SUB_DY, F_SUB,
-                        COLORS.text_tertiary, QFont.Light)
+        title, tcaret = self._text_reveal("title")
+        sub, scaret = self._text_reveal("sub")
+        self._draw_text(p, title, 1.0, cx, cy, F_TITLE, COLORS.text_primary, QFont.Light, tcaret)
+        self._draw_text(p, sub, sub_op, cx, cy + h * F_SUB_DY, F_SUB, COLORS.text_tertiary, QFont.Light, scaret)
 
-        if self.brk_op > 0.01 and self.brk_scale > 0.001:
-            self._draw_brackets(p, cx, cy)
+        if brk_op > 0.01:
+            self._draw_brackets(p, cx, cy, brk_op, spread)
 
-    def _draw_text(self, p, text, op, cx, cy, f_size, color, weight):
-        if not text or op <= 0.01:
+    def _draw_text(self, p, text, op, cx, cy, f_size, color, weight, caret=False):
+        if op <= 0.01 or (not text and not caret):
             return
         w = self.width()
         f = QFont(self._font)
@@ -237,17 +308,17 @@ class IntroSequence(QWidget):
         col = QColor(color); col.setAlphaF(op)
         p.setPen(col)
         fh = f.pixelSize() * 1.6
-        p.drawText(QRectF(0, cy - fh / 2, w, fh), Qt.AlignCenter, text)
+        p.drawText(QRectF(0, cy - fh / 2, w, fh), Qt.AlignCenter, text + ("|" if caret else ""))
         p.setPen(Qt.NoPen)
 
-    def _draw_brackets(self, p, cx, cy):
+    def _draw_brackets(self, p, cx, cy, brk_op, spread):
         w = self.width()
-        arm = F_ARM * w * self.brk_scale
+        arm = F_ARM * w
         thick = arm * F_THICK
         r = thick / 2.0
-        gap_x = F_GAP_X * w * self.brk_spread
-        gap_y = F_GAP_Y * w * self.brk_spread
-        col = QColor(WHITE); col.setAlphaF(self.brk_op)
+        gap_x = F_GAP_X * w * spread
+        gap_y = F_GAP_Y * w * spread
+        col = QColor(WHITE); col.setAlphaF(brk_op)
         p.setBrush(col)
         tlx, tly = cx - gap_x, cy - gap_y
         p.drawRoundedRect(QRectF(tlx, tly, arm, thick), r, r)
