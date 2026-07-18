@@ -81,6 +81,10 @@ class OnboardingStep(QWidget):
     def on_enter(self):
         """Called when this step becomes the current one."""
 
+    def on_leave(self):
+        """Called when the flow navigates AWAY from this step -- tear down
+        anything global (event filters, timers) here."""
+
     def can_advance(self) -> bool:
         return True
 

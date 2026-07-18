@@ -56,6 +56,7 @@ def _logo_pixmap(size: int) -> QPixmap:
 class WelcomeStep(OnboardingStep):
     def __init__(self, cfg=None, font="", parent=None):
         self._substate = 1
+        self._gen = 0  # invalidates stale sequence callbacks on reset
         # No default header -- fully custom, centered.
         super().__init__("", "", cfg=cfg, font=font, parent=parent)
 
@@ -115,9 +116,25 @@ class WelcomeStep(OnboardingStep):
     # -- interaction ----------------------------------------------------------
 
     def on_enter(self):
-        # Click ANYWHERE in the app window (not just this widget) advances.
-        if self._substate == 1:
-            QApplication.instance().installEventFilter(self)
+        # Every entry (including coming BACK to this step) restarts the
+        # step from the beginning: landing shown, intro cleared, any
+        # in-flight sequence invalidated, click-to-continue re-armed.
+        self._gen += 1
+        self._substate = 1
+        self._intro.set_text_instant("")
+        self._pages.setGraphicsEffect(None)
+        self._pages.setCurrentIndex(0)
+        app = QApplication.instance()
+        app.removeEventFilter(self)   # avoid stacking duplicate filters
+        app.installEventFilter(self)
+
+    def on_leave(self):
+        # Leaving welcome (e.g. arrow-forward off the landing) must remove
+        # the app-wide click filter so it can't fire on later steps, and
+        # invalidate any running intro sequence.
+        QApplication.instance().removeEventFilter(self)
+        self._gen += 1
+        self._substate = 2  # so a stray filter call can't re-trigger
 
     def eventFilter(self, obj, event):
         if (self._substate == 1
@@ -133,7 +150,7 @@ class WelcomeStep(OnboardingStep):
             return
         QApplication.instance().removeEventFilter(self)
         self._substate = 2
-        # crossfade landing -> intro
+        gen = self._gen
         eff = QGraphicsOpacityEffect(self._pages)
         self._pages.setGraphicsEffect(eff)
         out = QPropertyAnimation(eff, b"opacity", self)
@@ -142,13 +159,15 @@ class WelcomeStep(OnboardingStep):
         out.setEndValue(0.0)
 
         def _switch():
+            if gen != self._gen:
+                return
             self._pages.setCurrentIndex(1)
             inn = QPropertyAnimation(eff, b"opacity", self)
             inn.setDuration(MOTION.duration_base)
             inn.setStartValue(0.0)
             inn.setEndValue(1.0)
             inn.finished.connect(lambda: (self._pages.setGraphicsEffect(None),
-                                          self._run_sequence()))
+                                          self._run_sequence(gen)))
             inn.start()
             self._inn = inn
 
@@ -156,17 +175,24 @@ class WelcomeStep(OnboardingStep):
         out.start()
         self._out = out
 
-    def _run_sequence(self):
+    def _hold(self, gen, ms, cb):
+        QTimer.singleShot(ms, lambda: cb(gen) if gen == self._gen else None)
+
+    def _run_sequence(self, gen):
+        if gen != self._gen:
+            return
         self._intro.set_text_animated(
             "Before we begin, there are a few things we have to set up.",
-            on_done=lambda: QTimer.singleShot(3000, self._seq_go))
+            on_done=lambda: self._hold(gen, 3000, self._seq_go))
 
-    def _seq_go(self):
+    def _seq_go(self, gen):
         self._intro.set_text_animated(
-            "Let's go!",
-            on_done=lambda: QTimer.singleShot(2000, self._seq_wink))
+            "Let's go!", on_done=lambda: self._hold(gen, 2000, self._seq_wink))
 
-    def _seq_wink(self):
+    def _seq_wink(self, gen):
         self._intro.set_text_animated(
-            ";)",
-            on_done=lambda: QTimer.singleShot(1200, self.request_advance))
+            ";)", on_done=lambda: self._hold(gen, 1200, self._seq_done))
+
+    def _seq_done(self, gen):
+        if gen == self._gen:
+            self.request_advance()

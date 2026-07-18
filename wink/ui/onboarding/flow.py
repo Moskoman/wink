@@ -84,6 +84,8 @@ class OnboardingFlow(QWidget):
             self._show_index(prev, animate=True)
 
     def _show_index(self, i: int, animate: bool):
+        if 0 <= self._index < len(self._steps) and self._index != i:
+            self._steps[self._index].on_leave()
         self._index = i
         step = self._steps[i]
         step.on_enter()
