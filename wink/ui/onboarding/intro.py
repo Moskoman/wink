@@ -46,7 +46,7 @@ F_THICK = 0.28       # bracket thickness (thinner arrows)
 F_GAP_X = 0.122      # bracket half-gap X (outer-corner position)
 F_GAP_Y = 0.082      # bracket half-gap Y (outer-corner position)
 F_TITLE = 0.062      # ";)" / "Wink" font px (bigger, per mockup)
-F_SUB = 0.030        # subtitle font px
+F_SUB = 0.024        # subtitle font px (-20%)
 F_SUB_DY = 0.114     # subtitle offset below centre
 
 # main-tab pulse parameters (mirrors PulseDot on the main window)
