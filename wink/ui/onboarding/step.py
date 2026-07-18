@@ -54,12 +54,19 @@ class OnboardingStep(QWidget):
 
         self._title = QLabel(title, objectName="stepTitle")
         self._title.setWordWrap(True)
-        lay.addWidget(self._title)
+        self._title.setAlignment(Qt.AlignCenter)
         self._subtitle = QLabel(subtitle, objectName="stepSubtitle")
         self._subtitle.setWordWrap(True)
-        self._subtitle.setVisible(bool(subtitle))
-        lay.addWidget(self._subtitle)
-        lay.addSpacing(SPACING.space_3)
+        self._subtitle.setAlignment(Qt.AlignCenter)
+        if title:
+            lay.addWidget(self._title)
+            self._subtitle.setVisible(bool(subtitle))
+            lay.addWidget(self._subtitle)
+            lay.addSpacing(SPACING.space_3)
+        else:
+            # Fully custom / centered step (no default header).
+            self._title.setVisible(False)
+            self._subtitle.setVisible(False)
 
         body = QVBoxLayout()
         body.setSpacing(SPACING.space_3)
