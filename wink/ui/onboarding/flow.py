@@ -54,7 +54,7 @@ class OnboardingFlow(QWidget):
         root.addWidget(self._stack, stretch=1)
 
         self.setStyleSheet(self._qss())
-        self._show_index(self._first_visible(0, +1), animate=False)
+        self._started = False   # first step runs on first show (see showEvent)
 
     # -- navigation -----------------------------------------------------------
 
@@ -111,7 +111,13 @@ class OnboardingFlow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.setFocus()
+        if not self._started:
+            # Now we're parented + visible, so step.on_enter() can reach
+            # the window (the intro overlay needs self.window()).
+            self._started = True
+            self._show_index(self._first_visible(0, +1), animate=False)
+        else:
+            self.setFocus()
 
     def refresh_nav(self):
         # No-op for now (kept so steps that call it don't break); real
