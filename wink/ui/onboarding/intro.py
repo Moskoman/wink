@@ -41,7 +41,7 @@ WHITE = "#fafafa"
 # layout fractions (of widget width, except F_CY of height) -- from the mockups
 F_CY = 0.479
 F_CORE = 0.0223      # pulse dot / ball core radius
-F_ARM = 0.046        # bracket arm length
+F_ARM = 0.0368       # bracket arm length (-20%)
 F_THICK = 0.28       # bracket thickness (thinner arrows)
 F_GAP_X = 0.122      # bracket half-gap X (outer-corner position)
 F_GAP_Y = 0.082      # bracket half-gap Y (outer-corner position)
