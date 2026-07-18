@@ -291,11 +291,31 @@ class MainWindow(QWidget):
         self.show_onboarding(flow)
 
     def set_titlebar_visible(self, visible: bool):
-        """Cover/reveal the title bar -- the onboarding intro hides it so
-        the animation owns the entire card, then restores it before
-        handing off to the app."""
         if hasattr(self, "_titlebar"):
             self._titlebar.setVisible(visible)
+
+    def show_frame_overlay(self, widget: QWidget):
+        """Cover the ENTIRE shell frame (title bar included) with `widget`
+        -- the onboarding intro uses this so the whole card is a solid
+        takeover, with no layout reflow (an overlay, not hiding chrome)."""
+        widget.setParent(self._frame)
+        widget.setGeometry(self._frame.rect())
+        widget.raise_()
+        widget.show()
+        self._frame_overlay = widget
+
+    def hide_frame_overlay(self):
+        ov = getattr(self, "_frame_overlay", None)
+        if ov is not None:
+            ov.hide()
+            ov.setParent(None)
+            self._frame_overlay = None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        ov = getattr(self, "_frame_overlay", None)
+        if ov is not None and hasattr(self, "_frame"):
+            ov.setGeometry(self._frame.rect())
 
     def _on_onboarding_complete(self):
         self.cfg["onboarding_complete"] = True

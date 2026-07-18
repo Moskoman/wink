@@ -16,11 +16,11 @@ class WelcomeStep(OnboardingStep):
         super().__init__("", "", cfg=cfg, font=font, parent=parent)
 
     def build_body(self, layout: QVBoxLayout):
-        self.layout().setContentsMargins(0, 0, 0, 0)  # full-bleed
-        layout.setContentsMargins(0, 0, 0, 0)
-        self._intro = IntroSequence(on_advance=self._advance_out,
-                                    on_back=self._back_out, font=self._font)
-        layout.addWidget(self._intro)
+        # The intro isn't a normal page -- it's shown as a full-frame
+        # OVERLAY over the whole card (title bar included). The step's own
+        # page stays empty.
+        self._intro = IntroSequence(on_advance=self.request_advance,
+                                    on_back=lambda: None, font=self._font)
 
     def focus_widget(self):
         return self._intro
@@ -28,21 +28,13 @@ class WelcomeStep(OnboardingStep):
     def _win(self):
         return self.window()
 
-    def _set_titlebar(self, visible):
-        win = self._win()
-        if win is not None and hasattr(win, "set_titlebar_visible"):
-            win.set_titlebar_visible(visible)
-
     def on_enter(self):
-        self._set_titlebar(False)
+        win = self._win()
+        if win is not None and hasattr(win, "show_frame_overlay"):
+            win.show_frame_overlay(self._intro)
         self._intro.reset()
 
     def on_leave(self):
-        self._set_titlebar(True)
-
-    def _advance_out(self):
-        self._set_titlebar(True)
-        self.request_advance()
-
-    def _back_out(self):
-        pass  # Welcome is the first state -- nothing before it
+        win = self._win()
+        if win is not None and hasattr(win, "hide_frame_overlay"):
+            win.hide_frame_overlay()

@@ -25,16 +25,16 @@ at any window size.
 import math
 
 from PySide6.QtCore import QRectF, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QPainter, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 try:
-    from ui.design_tokens import COLORS, TYPE
+    from ui.design_tokens import COLORS, RADII, TYPE
 except ImportError:  # pragma: no cover
     import os
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    from ui.design_tokens import COLORS, TYPE
+    from ui.design_tokens import COLORS, RADII, TYPE
 
 WHITE = "#fafafa"
 
@@ -52,7 +52,7 @@ F_SUB_DY = 0.11      # subtitle offset below centre
 PULSE_MAX_SCALE = 2.4
 PULSE_RINGS = 2
 PULSE_OPACITY = 0.55
-PULSE_MS = 1600
+PULSE_MS = 6400      # 25% speed (4x slower)
 
 N_SUBSTATES = 9
 
@@ -180,7 +180,16 @@ class IntroSequence(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.fillRect(self.rect(), QColor(COLORS.bg_app))
+        # Rounded solid card (the overlay covers the whole frame incl. the
+        # title bar; draw the shell's rounded corners + border so it reads
+        # as one solid card, not a square patch).
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath(); path.addRoundedRect(rect, RADII.lg, RADII.lg)
+        p.fillPath(path, QColor(COLORS.bg_app))
+        pen = QPen(QColor(COLORS.border)); pen.setWidth(1)
+        p.setPen(pen); p.setBrush(Qt.NoBrush); p.drawPath(path)
+        p.setPen(Qt.NoPen)
+        p.setClipPath(path)
         w, h = self.width(), self.height()
         cx, cy = w / 2.0, h * F_CY
         core = F_CORE * w
