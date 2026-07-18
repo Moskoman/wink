@@ -18,6 +18,9 @@ class WelcomeStep(OnboardingStep):
         super().__init__("", "", cfg=cfg, font=font, parent=parent)  # no header
 
     def build_body(self, layout: QVBoxLayout):
+        # Full-bleed: zero the base step margins so the intro owns the
+        # entire card and its fractional layout matches the mockups.
+        self.layout().setContentsMargins(0, 0, 0, 0)
         layout.setContentsMargins(0, 0, 0, 0)
         self._intro = IntroSequence(on_complete=self._done, font=self._font)
         layout.addWidget(self._intro)
