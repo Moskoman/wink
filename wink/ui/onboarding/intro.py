@@ -39,14 +39,15 @@ except ImportError:  # pragma: no cover
 WHITE = "#fafafa"
 
 # layout fractions (of widget width, except F_CY of height) -- from the mockups
-F_CY = 0.47
+F_CY = 0.479
 F_CORE = 0.0223      # pulse dot / ball core radius
 F_ARM = 0.046        # bracket arm length
 F_THICK = 0.40       # bracket thickness (fraction of arm)
-F_GAP = 0.116        # bracket half-gap at full spread
+F_GAP_X = 0.114      # bracket half-gap X at full spread (wide)
+F_GAP_Y = 0.066      # bracket half-gap Y at full spread (short -- hugs the word)
 F_TITLE = 0.047      # ";)" / "Wink" font px
 F_SUB = 0.030        # subtitle font px
-F_SUB_DY = 0.11      # subtitle offset below centre
+F_SUB_DY = 0.114     # subtitle offset below centre
 
 # main-tab pulse parameters (mirrors PulseDot on the main window)
 PULSE_MAX_SCALE = 2.4
@@ -114,9 +115,11 @@ class IntroSequence(QWidget):
             self.ball_op = 1.0
             self.pulse_on = True
             self._pulse_anim.start()
-        elif n == 2:                     # ball contracts
+        elif n == 2:                     # ball contracts, still pulsing
             self.ball_op = 1.0
             self.ball_scale = 0.5
+            self.pulse_on = True
+            self._pulse_anim.start()
         elif n == 3:                     # ball -> arrows, partway out
             self.brk_op = 1.0
             self.brk_spread = 0.4
@@ -197,10 +200,11 @@ class IntroSequence(QWidget):
         # ball + (substate 1) main-tab pulse rings
         if self.ball_op > 0.01:
             if self.pulse_on:
+                base = core * self.ball_scale
                 for i in range(PULSE_RINGS):
                     phase = (self._pulse_t + i / PULSE_RINGS) % 1.0
                     eased = 1.0 - (1.0 - phase) ** 2
-                    rr = core * (1.0 + eased * (PULSE_MAX_SCALE - 1.0))
+                    rr = base * (1.0 + eased * (PULSE_MAX_SCALE - 1.0))
                     a = PULSE_OPACITY * (1.0 - phase)
                     grad = QRadialGradient(cx, cy, rr)
                     c0 = QColor(WHITE); c0.setAlphaF(a)
@@ -241,12 +245,13 @@ class IntroSequence(QWidget):
         arm = F_ARM * w * self.brk_scale
         thick = arm * F_THICK
         r = thick / 2.0
-        gap = F_GAP * w * self.brk_spread
+        gap_x = F_GAP_X * w * self.brk_spread
+        gap_y = F_GAP_Y * w * self.brk_spread
         col = QColor(WHITE); col.setAlphaF(self.brk_op)
         p.setBrush(col)
-        tlx, tly = cx - gap, cy - gap
+        tlx, tly = cx - gap_x, cy - gap_y
         p.drawRoundedRect(QRectF(tlx, tly, arm, thick), r, r)
         p.drawRoundedRect(QRectF(tlx, tly, thick, arm), r, r)
-        brx, bry = cx + gap, cy + gap
+        brx, bry = cx + gap_x, cy + gap_y
         p.drawRoundedRect(QRectF(brx - arm, bry - thick, arm, thick), r, r)
         p.drawRoundedRect(QRectF(brx - thick, bry - arm, thick, arm), r, r)
